@@ -691,18 +691,21 @@ function getClothingMaskedBaseCanvas(
   hasHair: boolean,
   topImg: HTMLImageElement | HTMLCanvasElement | null,
   topKey: string,
-  hasBottom: boolean,
+  bottomImg: HTMLImageElement | null,
+  bottomKey: string,
+  bottomHasCutouts: boolean,
   footwearImg: HTMLImageElement | null,
   footwearKey: string,
   lowCutFootwear: boolean,
 ): HTMLCanvasElement {
   const hasTop = Boolean(topImg);
+  const hasBottom = Boolean(bottomImg);
   const hasFootwear = Boolean(footwearImg);
   if (!hasHair && !hasTop && !hasBottom && !hasFootwear) return processedBase;
   const w = processedBase.width;
   const h = processedBase.height;
   const s = w / CHAR2D_W;
-  const key = `cmask4|${silKey}|${w}x${h}|${angle}|h${hasHair ? 1 : 0}|t:${topKey}|b${hasBottom ? 1 : 0}|f:${footwearKey}:${lowCutFootwear ? 1 : 0}`;
+  const key = `cmask5|${silKey}|${w}x${h}|${angle}|h${hasHair ? 1 : 0}|t:${topKey}|b:${bottomKey}:${bottomHasCutouts ? 1 : 0}|f:${footwearKey}:${lowCutFootwear ? 1 : 0}`;
   const hit = PROCESSED_SPRITE_CACHE.get(key);
   if (hit) return hit;
 
@@ -928,9 +931,94 @@ function getClothingMaskedBaseCanvas(
     const yL1 = Math.ceil(846 * s);
     const xL0 = Math.floor(105 * s);
     const xL1 = Math.ceil(375 * s);
-    for (let y = yL0; y <= yL1; y++) {
-      for (let x = xL0; x <= xL1; x++) {
-        d[(y * w + x) * 4 + 3] = 0;
+    if (bottomHasCutouts && bottomImg) {
+      // Distressed/ripped bottoms (e.g. Ripped Biker Jeans): flood-fill exterior transparent
+      // pixels from all 4 borders so ONLY strictly enclosed interior rip cutouts keep live
+      // customizable skin tone, eliminating 100% of outer/inner bare-calf hairline peeks!
+      const legW = xL1 - xL0 + 1;
+      const legH = yL1 - yL0 + 1;
+      const bc = document.createElement("canvas");
+      bc.width = legW;
+      bc.height = legH;
+      const bctx = bc.getContext("2d")!;
+      const bs = (bottomImg.naturalWidth || bottomImg.width || CHAR2D_W) / CHAR2D_W;
+      bctx.drawImage(
+        bottomImg,
+        (xL0 / s) * bs,
+        (yL0 / s) * bs,
+        (legW / s) * bs,
+        (legH / s) * bs,
+        0,
+        0,
+        legW,
+        legH,
+      );
+      const bd = bctx.getImageData(0, 0, legW, legH).data;
+      const nPix = legW * legH;
+      const isTrans = new Uint8Array(nPix);
+      for (let p = 0; p < nPix; p++) {
+        if ((bd[p * 4 + 3] ?? 0) < 120) isTrans[p] = 1;
+      }
+      const extTrans = new Uint8Array(nPix);
+      const bq = new Int32Array(nPix);
+      let bqh = 0;
+      let bqt = 0;
+      const seedExt = (p: number) => {
+        if (isTrans[p] && !extTrans[p]) {
+          extTrans[p] = 1;
+          bq[bqt++] = p;
+        }
+      };
+      for (let lx = 0; lx < legW; lx++) {
+        seedExt(lx);
+        seedExt((legH - 1) * legW + lx);
+      }
+      for (let ly = 0; ly < legH; ly++) {
+        seedExt(ly * legW);
+        seedExt(ly * legW + legW - 1);
+      }
+      while (bqh < bqt) {
+        const cur = bq[bqh++]!;
+        const cx = cur % legW;
+        const cy = (cur / legW) | 0;
+        if (cx > 0) seedExt(cur - 1);
+        if (cx + 1 < legW) seedExt(cur + 1);
+        if (cy > 0) seedExt(cur - legW);
+        if (cy + 1 < legH) seedExt(cur + legW);
+      }
+      // Keep skin strictly inside enclosed interior rip holes, dilated slightly under rip rims & threads
+      const keepSkin = new Uint8Array(nPix);
+      const ripPad = Math.max(1, Math.round(1.5 * s));
+      for (let ly = 0; ly < legH; ly++) {
+        for (let lx = 0; lx < legW; lx++) {
+          const p = ly * legW + lx;
+          if (!isTrans[p] || extTrans[p]) continue;
+          const ny0 = Math.max(0, ly - ripPad);
+          const ny1 = Math.min(legH - 1, ly + ripPad);
+          const nx0 = Math.max(0, lx - ripPad);
+          const nx1 = Math.min(legW - 1, lx + ripPad);
+          for (let ny = ny0; ny <= ny1; ny++) {
+            const rOff = ny * legW;
+            for (let nx = nx0; nx <= nx1; nx++) {
+              keepSkin[rOff + nx] = 1;
+            }
+          }
+        }
+      }
+      for (let ly = 0; ly < legH; ly++) {
+        const y = yL0 + ly;
+        const rOff = ly * legW;
+        for (let lx = 0; lx < legW; lx++) {
+          if (!keepSkin[rOff + lx]) {
+            d[(y * w + (xL0 + lx)) * 4 + 3] = 0;
+          }
+        }
+      }
+    } else {
+      for (let y = yL0; y <= yL1; y++) {
+        for (let x = xL0; x <= xL1; x++) {
+          d[(y * w + x) * 4 + 3] = 0;
+        }
       }
     }
   }
@@ -1229,7 +1317,7 @@ function drawShoeUnit(
   ctx: C,
   ankle: BodyPoint2D,
   toe: BodyPoint2D,
-  style: "sneakers" | "loafers" | "boots",
+  style: "sneakers" | "loafers" | "combat_boots" | "boots",
   angle: Angle2D,
   baseCol: string,
   accentCol: string,
@@ -1240,9 +1328,10 @@ function drawShoeUnit(
 ) {
   const dir = facingDir(angle);
   const prof = isProfile(angle);
-  const collarY = style === "boots" ? ankle.y - 68 : ankle.y - 4;
+  const isBoot = style === "boots" || style === "combat_boots";
+  const collarY = isBoot ? ankle.y - 68 : ankle.y - 4;
   const soleBot = toe.y + 8;
-  const soleTop = soleBot - (style === "boots" ? 12 : 9);
+  const soleTop = soleBot - (isBoot ? 12 : 9);
 
   let heelX: number;
   let tipX: number;
@@ -2122,6 +2211,7 @@ function drawAnimeEye2D(
     none: 0,
     sharp: 18,
     cool: 19,
+    fierce: 19,
     round: 16,
     almond: 19,
     intense: 17,
@@ -2132,6 +2222,7 @@ function drawAnimeEye2D(
     none: 0,
     sharp: 11,
     cool: 9,
+    fierce: 9,
     round: 14,
     almond: 10,
     intense: 12,
@@ -2284,6 +2375,7 @@ function drawAnimeBrow2D(
     bold: 3.4,
     sharp: 2.5,
     cool: 2.1,
+    fierce: 2.6,
     soft: 2.4,
     flat: 2.6,
   };
@@ -4212,6 +4304,8 @@ export function renderCharacter2DSync(
   const topMaskKey = rawTopImgForMask
     ? `${topSrcForMask}|cw:${collarFit ? Math.round(collarFit.dL * 2) : 0}:${collarFit ? Math.round(collarFit.dR * 2) : 0}`
     : "";
+  const bottomSrcForMask = bottomPack?.frames[angle] ?? "";
+  const bottomImgForMask = bottomSrcForMask ? (imageMap.get(bottomSrcForMask) ?? null) : null;
   const footwearSrcForMask = footwearPack?.frames[angle] ?? "";
   const footwearImgForMask = footwearSrcForMask ? (imageMap.get(footwearSrcForMask) ?? null) : null;
 
@@ -4226,7 +4320,9 @@ export function renderCharacter2DSync(
       Boolean(hairPack),
       effectiveTopForMask,
       topMaskKey,
-      Boolean(bottomPack),
+      bottomImgForMask,
+      bottomSrcForMask,
+      Boolean(bottomPack?.hasCutouts),
       footwearImgForMask,
       footwearSrcForMask,
       Boolean(footwearPack?.lowCut),
@@ -4234,26 +4330,49 @@ export function renderCharacter2DSync(
     ctx.drawImage(maskedBase, 0, 0, CHAR2D_W, CHAR2D_H);
   }
 
-  drawIllustratedClothing2D(
-    ctx,
-    footwearPack,
-    char.clothes.footwearColor,
-    char.clothes.footwearAccentColor,
-    angle,
-    mode,
-    shadingDepth,
-    imageMap,
-  );
-  drawIllustratedClothing2D(
-    ctx,
-    bottomPack,
-    char.clothes.bottomColor,
-    char.clothes.bottomAccentColor,
-    angle,
-    mode,
-    shadingDepth,
-    imageMap,
-  );
+  if (footwearPack?.overBottom) {
+    drawIllustratedClothing2D(
+      ctx,
+      bottomPack,
+      char.clothes.bottomColor,
+      char.clothes.bottomAccentColor,
+      angle,
+      mode,
+      shadingDepth,
+      imageMap,
+    );
+    drawIllustratedClothing2D(
+      ctx,
+      footwearPack,
+      char.clothes.footwearColor,
+      char.clothes.footwearAccentColor,
+      angle,
+      mode,
+      shadingDepth,
+      imageMap,
+    );
+  } else {
+    drawIllustratedClothing2D(
+      ctx,
+      footwearPack,
+      char.clothes.footwearColor,
+      char.clothes.footwearAccentColor,
+      angle,
+      mode,
+      shadingDepth,
+      imageMap,
+    );
+    drawIllustratedClothing2D(
+      ctx,
+      bottomPack,
+      char.clothes.bottomColor,
+      char.clothes.bottomAccentColor,
+      angle,
+      mode,
+      shadingDepth,
+      imageMap,
+    );
+  }
   drawIllustratedClothing2D(
     ctx,
     topPack,

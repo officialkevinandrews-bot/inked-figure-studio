@@ -444,4 +444,55 @@ describe("2D Character Creator Studio data model & Model #1", () => {
     expect(sig1).toContain("neck:necktie");
     expect(sig2).not.toBe(sig1);
   });
+
+  it("resolves Set 3 Punk/Biker packs, cutouts/overBottom flags, Fierce face mix-and-match, Double Hoops, and Set 3 presets", () => {
+    // All 5 Set 3 illustrated packs resolve cleanly with their specialized renderer flags
+    expect(resolveIllustratedHairPack2D("wolfcut")?.id).toBe("wolfcut");
+
+    const bikerTop = resolveIllustratedTopPack2D("biker_jacket");
+    expect(bikerTop?.id).toBe("biker_jacket");
+    expect(bikerTop?.shortSleeve).toBe(false);
+    expect(bikerTop?.openCollar).toBe(true);
+    expect(bikerTop?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+    expect(bikerTop?.accentMasks?.[45]).toContain("mask-angle-45.webp");
+
+    const rippedJeans = resolveIllustratedBottomPack2D("ripped_jeans");
+    expect(rippedJeans?.id).toBe("ripped_jeans");
+    expect(rippedJeans?.hasCutouts).toBe(true);
+    expect(rippedJeans?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+    expect(rippedJeans?.accentMasks?.[180]).toContain("mask-angle-180.webp");
+
+    const combatBoots = resolveIllustratedFootwearPack2D("combat_boots");
+    expect(combatBoots?.id).toBe("combat_boots");
+    expect(combatBoots?.overBottom).toBe(true);
+    expect(combatBoots?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+
+    const fierceFace = resolveIllustratedFacePack2D("fierce");
+    expect(fierceFace?.id).toBe("fierce");
+    expect(fierceFace?.angles[0]?.eyeLeftBase).toContain("fierce-smirk/eye-left-base-angle-0.webp");
+    expect(fierceFace?.angles[90]?.eyeRightBase).toBeUndefined();
+    expect(fierceFace?.angles[315]?.mouth).toContain("fierce-smirk/mouth-angle-315.webp");
+
+    // Mix-and-match Fierce + Cool + Sharp face features independently
+    const mixedSet3 = resolveIllustratedFacePacks2D({
+      eyeStyle: "fierce",
+      browStyle: "cool",
+      noseStyle: "sharp",
+      mouthStyle: "fierce",
+    });
+    expect(mixedSet3.eyes?.id).toBe("fierce");
+    expect(mixedSet3.brows?.id).toBe("cool");
+    expect(mixedSet3.nose?.id).toBe("sharp");
+    expect(mixedSet3.mouth?.id).toBe("fierce");
+
+    // Double Hoop Earrings registered in ears slot
+    const earAccessories = getAccessoriesForSlot2D("ears");
+    expect(earAccessories.some((a) => a.id === "double_hoops")).toBe(true);
+
+    // All Set 3 style presets unlock cleanly
+    const availablePresets = getAvailableStylePresets2D();
+    expect(availablePresets.some((p) => p.id === "rebel-biker-black")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "rebel-biker-white")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "crimson-punk-rock")).toBe(true);
+  });
 });

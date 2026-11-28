@@ -1951,9 +1951,21 @@ export function Character2DStudio({
                                       prevPack.defaultPrimary.toLowerCase())
                                     ? nextPack.defaultPrimary
                                     : c.clothes.bottomColor;
+                                const bottomAccentColor =
+                                  nextPack?.defaultAccent &&
+                                  (!prevPack?.defaultAccent ||
+                                    c.clothes.bottomAccentColor.toLowerCase() ===
+                                      prevPack.defaultAccent.toLowerCase())
+                                    ? nextPack.defaultAccent
+                                    : c.clothes.bottomAccentColor;
                                 return {
                                   ...c,
-                                  clothes: { ...c.clothes, bottom: botId, bottomColor },
+                                  clothes: {
+                                    ...c.clothes,
+                                    bottom: botId,
+                                    bottomColor,
+                                    bottomAccentColor,
+                                  },
                                 };
                               })
                             }

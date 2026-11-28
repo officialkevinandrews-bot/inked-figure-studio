@@ -134,23 +134,31 @@ export interface BaseModel2D {
 }
 
 export type EyeStyle2D =
-  "none" | "sharp" | "cool" | "round" | "almond" | "intense" | "gentle" | "stoic";
-export type BrowStyle2D = "none" | "sharp" | "cool" | "thin" | "bold" | "soft" | "flat";
+  "none" | "sharp" | "cool" | "fierce" | "round" | "almond" | "intense" | "gentle" | "stoic";
+export type BrowStyle2D = "none" | "sharp" | "cool" | "fierce" | "thin" | "bold" | "soft" | "flat";
 export type NoseStyle2D =
-  "none" | "sharp" | "cool" | "subtle" | "wedge" | "classic" | "tall" | "button";
+  "none" | "sharp" | "cool" | "fierce" | "subtle" | "wedge" | "classic" | "tall" | "button";
 export type MouthStyle2D =
-  "none" | "sharp" | "cool" | "line" | "grin" | "smile" | "smirk" | "soft" | "wide";
+  "none" | "sharp" | "cool" | "fierce" | "line" | "grin" | "smile" | "smirk" | "soft" | "wide";
 
 export type Expression2DId =
   "neutral" | "happy" | "angry" | "shocked" | "sad" | "smug" | "serious" | "closed";
 
 export type FaceFx2D = "blush" | "sweat" | "anger" | "tears" | "gloom";
 
-export type HairStyle2D = "none" | "spiky" | "curtains" | "messy" | "short" | "slick" | "long";
+export type HairStyle2D =
+  "none" | "spiky" | "curtains" | "wolfcut" | "messy" | "short" | "slick" | "long";
 export type TopStyle2D =
-  "none" | "zip_hoodie_tee" | "blazer" | "hoodie" | "tshirt" | "longsleeve" | "zip_jacket";
-export type BottomStyle2D = "none" | "cargo" | "trousers" | "jeans" | "shorts";
-export type FootwearStyle2D = "none" | "sneakers" | "loafers" | "boots";
+  | "none"
+  | "zip_hoodie_tee"
+  | "blazer"
+  | "biker_jacket"
+  | "hoodie"
+  | "tshirt"
+  | "longsleeve"
+  | "zip_jacket";
+export type BottomStyle2D = "none" | "cargo" | "trousers" | "ripped_jeans" | "jeans" | "shorts";
+export type FootwearStyle2D = "none" | "sneakers" | "loafers" | "combat_boots" | "boots";
 
 export interface CustomLayerTransform2D {
   x: number;
@@ -249,24 +257,28 @@ export const EYE_STYLE_LABELS_2D: Partial<Record<EyeStyle2D, string>> = {
   none: "None",
   sharp: "Shonen Sharp",
   cool: "Cool Narrow",
+  fierce: "Fierce Smirk",
 };
 
 export const BROW_STYLE_LABELS_2D: Partial<Record<BrowStyle2D, string>> = {
   none: "None",
   sharp: "Shonen Sharp",
   cool: "Cool Narrow",
+  fierce: "Fierce Smirk",
 };
 
 export const NOSE_STYLE_LABELS_2D: Partial<Record<NoseStyle2D, string>> = {
   none: "None",
   sharp: "Shonen Sharp",
   cool: "Cool Narrow",
+  fierce: "Fierce Smirk",
 };
 
 export const MOUTH_STYLE_LABELS_2D: Partial<Record<MouthStyle2D, string>> = {
   none: "None",
   sharp: "Shonen Sharp",
   cool: "Cool Narrow",
+  fierce: "Fierce Smirk",
 };
 
 export const EXPRESSION_PRESETS_2D: Record<
@@ -300,24 +312,28 @@ export const HAIR_STYLE_LABELS_2D: Partial<Record<HairStyle2D, string>> = {
   none: "Bald / Base",
   spiky: "Spiky Anime",
   curtains: "Center-Part Curtains",
+  wolfcut: "Shaggy Wolf Cut",
 };
 
 export const TOP_STYLE_LABELS_2D: Partial<Record<TopStyle2D, string>> = {
   none: "Bare Torso",
   zip_hoodie_tee: "Zip Hoodie + Tee",
   blazer: "Suit Blazer + Shirt",
+  biker_jacket: "Biker Jacket + Skull Tee",
 };
 
 export const BOTTOM_STYLE_LABELS_2D: Partial<Record<BottomStyle2D, string>> = {
   none: "Base Briefs",
   cargo: "Cargo Joggers",
   trousers: "Dress Trousers",
+  ripped_jeans: "Ripped Biker Jeans",
 };
 
 export const FOOTWEAR_STYLE_LABELS_2D: Partial<Record<FootwearStyle2D, string>> = {
   none: "Barefoot",
   sneakers: "High-Top Sneakers",
   loafers: "Dress Loafers",
+  combat_boots: "Combat Lace Boots",
 };
 
 export const SKIN_PRESETS_2D: { label: string; color: string | null }[] = [

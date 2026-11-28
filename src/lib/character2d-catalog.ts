@@ -42,8 +42,12 @@ export interface IllustratedClothingPack2D {
   shortSleeve?: boolean;
   /** True for low-cut shoes (e.g. Dress Loafers) so natural ankle skin remains visible between trouser hem & shoe collar. */
   lowCut?: boolean;
-  /** True for open-collar / lapelled tops (e.g. Suit Blazer) so collar warp expands for wider necks without pulling inward off narrow shoulders. */
+  /** True for open-collar / lapelled tops (e.g. Suit Blazer, Biker Jacket) so collar warp expands for wider necks without pulling inward off narrow shoulders. */
   openCollar?: boolean;
+  /** True for tall boots (e.g. Combat Lace Boots) worn tucked OVER trousers/jeans rather than beneath hems. */
+  overBottom?: boolean;
+  /** True for distressed bottoms with transparent rip cutouts (e.g. Ripped Biker Jeans) so live customizable leg skin shows through the rips. */
+  hasCutouts?: boolean;
 }
 
 export interface IllustratedFaceAngleAssets2D {
@@ -58,7 +62,7 @@ export interface IllustratedFaceAngleAssets2D {
 }
 
 export interface IllustratedFacePack2D {
-  id: "sharp" | "cool";
+  id: "sharp" | "cool" | "fierce";
   name: string;
   /** False while 2K art assets are queued/unverified so the live UI never hits 404s. Defaults to true. */
   ready?: boolean;
@@ -156,6 +160,19 @@ export const ILLUSTRATED_HAIR_PACKS_2D: IllustratedHairPack2D[] = [
     refHeadRx: 46,
     refHeadRy: 61,
   },
+  {
+    id: "wolfcut",
+    name: "Shaggy Wolf Cut",
+    ready: true,
+    frontFrames: angleMap("/characters/parts/hair/wolfcut", "front", ALL8),
+    backFrames: angleMap("/characters/parts/hair/wolfcut", "back", ALL8),
+    canvasW: 280,
+    canvasH: 280,
+    pivotX: 140,
+    pivotY: 148,
+    refHeadRx: 46,
+    refHeadRy: 61,
+  },
 ];
 
 export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -190,6 +207,20 @@ export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
     shortSleeve: false,
     openCollar: true,
   },
+  {
+    id: "biker_jacket",
+    name: "Biker Jacket + Skull Tee",
+    ready: true,
+    slot: "top",
+    frames: angleMap("/characters/parts/tops/biker-jacket-tee", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/tops/biker-jacket-tee", "mask", ALL8),
+    primaryLabel: "Jacket Leather (RGB)",
+    accentLabel: "Inner Skull Tee (RGB)",
+    defaultPrimary: "#18181b",
+    defaultAccent: "#f8fafc",
+    shortSleeve: false,
+    openCollar: true,
+  },
 ];
 
 export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -210,6 +241,19 @@ export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
     frames: angleMap("/characters/parts/bottoms/dress-trousers", "base", ALL8),
     primaryLabel: "Trousers Color (RGB)",
     defaultPrimary: "#1e293b",
+  },
+  {
+    id: "ripped_jeans",
+    name: "Ripped Biker Jeans",
+    ready: true,
+    slot: "bottom",
+    frames: angleMap("/characters/parts/bottoms/ripped-biker-jeans", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/bottoms/ripped-biker-jeans", "mask", ALL8),
+    primaryLabel: "Denim Color (RGB)",
+    accentLabel: "Wallet Chain & Hardware (RGB)",
+    defaultPrimary: "#27272a",
+    defaultAccent: "#cbd5e1",
+    hasCutouts: true,
   },
 ];
 
@@ -238,6 +282,19 @@ export const ILLUSTRATED_FOOTWEAR_PACKS_2D: IllustratedClothingPack2D[] = [
     defaultPrimary: "#292524",
     defaultAccent: "#111827",
     lowCut: true,
+  },
+  {
+    id: "combat_boots",
+    name: "Combat Lace Boots",
+    ready: true,
+    slot: "footwear",
+    frames: angleMap("/characters/parts/footwear/combat-boots", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/footwear/combat-boots", "mask", ALL8),
+    primaryLabel: "Boot Leather (RGB)",
+    accentLabel: "Lug Sole & Buckle (RGB)",
+    defaultPrimary: "#18181b",
+    defaultAccent: "#0f172a",
+    overBottom: true,
   },
 ];
 
@@ -286,6 +343,21 @@ export const ILLUSTRATED_FACE_PACKS_2D: IllustratedFacePack2D[] = [
     name: "Cool Narrow",
     ready: true,
     angles: buildFaceAngles("/characters/parts/face/cool-narrow"),
+    eyeW: 72,
+    eyeH: 56,
+    browW: 72,
+    browH: 40,
+    noseW: 56,
+    noseH: 56,
+    mouthW: 72,
+    mouthH: 44,
+    featureScaleRef: 2.0,
+  },
+  {
+    id: "fierce",
+    name: "Fierce Smirk",
+    ready: true,
+    angles: buildFaceAngles("/characters/parts/face/fierce-smirk"),
     eyeW: 72,
     eyeH: 56,
     browW: 72,
@@ -401,6 +473,78 @@ export const CHARACTER_STYLE_PRESETS_2D: CharacterStylePreset2D[] = [
       footwear: "sneakers",
       footwearColor: "#1e293b",
       footwearAccentColor: "#ffffff",
+    },
+  },
+  {
+    id: "rebel-biker-black",
+    name: "Rebel Biker (Black Leather)",
+    subtitle: "Silver Wolf Cut · Moto Jacket + Ripped Jeans + Combat Boots",
+    hair: { style: "wolfcut", color: "#e2e8f0" },
+    face: {
+      eyeStyle: "fierce",
+      browStyle: "fierce",
+      noseStyle: "fierce",
+      mouthStyle: "fierce",
+      eyeColor: "#38bdf8",
+    },
+    clothes: {
+      top: "biker_jacket",
+      topColor: "#18181b",
+      topAccentColor: "#f8fafc",
+      bottom: "ripped_jeans",
+      bottomColor: "#27272a",
+      bottomAccentColor: "#cbd5e1",
+      footwear: "combat_boots",
+      footwearColor: "#18181b",
+      footwearAccentColor: "#0f172a",
+    },
+  },
+  {
+    id: "rebel-biker-white",
+    name: "White Riot (Ivory Punk)",
+    subtitle: "Silver Wolf Cut · Crisp White Moto Set + Combat Boots",
+    hair: { style: "wolfcut", color: "#f1f5f9" },
+    face: {
+      eyeStyle: "fierce",
+      browStyle: "fierce",
+      noseStyle: "fierce",
+      mouthStyle: "fierce",
+      eyeColor: "#64748b",
+    },
+    clothes: {
+      top: "biker_jacket",
+      topColor: "#f8fafc",
+      topAccentColor: "#ffffff",
+      bottom: "ripped_jeans",
+      bottomColor: "#f1f5f9",
+      bottomAccentColor: "#94a3b8",
+      footwear: "combat_boots",
+      footwearColor: "#f8fafc",
+      footwearAccentColor: "#334155",
+    },
+  },
+  {
+    id: "crimson-punk-rock",
+    name: "Crimson Punk (Red Leather)",
+    subtitle: "Jet Black Wolf Cut · Red Moto Jacket + Charcoal Ripped Jeans",
+    hair: { style: "wolfcut", color: "#18181b" },
+    face: {
+      eyeStyle: "fierce",
+      browStyle: "fierce",
+      noseStyle: "fierce",
+      mouthStyle: "fierce",
+      eyeColor: "#dc2626",
+    },
+    clothes: {
+      top: "biker_jacket",
+      topColor: "#991b1b",
+      topAccentColor: "#f8fafc",
+      bottom: "ripped_jeans",
+      bottomColor: "#1f2937",
+      bottomAccentColor: "#e2e8f0",
+      footwear: "combat_boots",
+      footwearColor: "#18181b",
+      footwearAccentColor: "#0f172a",
     },
   },
 ];

@@ -30,6 +30,7 @@ export type AccessoryItemId2D =
   // Ears
   | "studs"
   | "hoops"
+  | "double_hoops"
   | "tag_drop"
   // Neckwear
   | "necktie"
@@ -231,6 +232,15 @@ export const ACCESSORY_CATALOG_2D: AccessoryCatalogItem2D[] = [
     renderKind: "ink-vector",
     primaryLabel: "Metal Color (RGB)",
     defaultColor: "#eab308",
+  },
+  {
+    id: "double_hoops",
+    slot: "ears",
+    name: "Double Hoop Earrings",
+    subtitle: "Twin stacked punk ear hoops",
+    renderKind: "ink-vector",
+    primaryLabel: "Metal Color (RGB)",
+    defaultColor: "#cbd5e1",
   },
   {
     id: "tag_drop",
@@ -1497,6 +1507,24 @@ function drawEarrings(
       ctx.lineWidth = 0.9;
       ctx.stroke();
       ctx.restore();
+    } else if (sel.id === "double_hoops") {
+      // Twin stacked punk hoops piercing the lower lobe & outer rim
+      const rings: ReadonlyArray<readonly [number, number, number]> = [
+        [0, 3.8 * sc, 4.1 * sc],
+        [angle === 90 ? -2.2 * sc : angle === 270 ? 2.2 * sc : 1.5 * sc, -0.6 * sc, 3.6 * sc],
+      ];
+      for (const [rx, ry, rad] of rings) {
+        ctx.save();
+        ctx.strokeStyle = inkColor(mode);
+        ctx.lineWidth = 3.1 * sc;
+        ctx.beginPath();
+        ctx.arc(e.x + rx, e.y + ry, rad, -Math.PI * 0.35, Math.PI * 1.45);
+        ctx.stroke();
+        ctx.strokeStyle = mode === "manga" ? "#ffffff" : col;
+        ctx.lineWidth = 1.6 * sc;
+        ctx.stroke();
+        ctx.restore();
+      }
     } else if (sel.id === "tag_drop") {
       // Classic shonen manga hanging rectangular tag earring
       ctx.save();
