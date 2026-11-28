@@ -495,4 +495,49 @@ describe("2D Character Creator Studio data model & Model #1", () => {
     expect(availablePresets.some((p) => p.id === "rebel-biker-white")).toBe(true);
     expect(availablePresets.some((p) => p.id === "crimson-punk-rock")).toBe(true);
   });
+
+  it("resolves Set 4 Athletic/Tracksuit packs, lowCut runners, Determined Athletic face mix-and-match, and Athletic presets", () => {
+    expect(resolveIllustratedHairPack2D("undercut")?.id).toBe("undercut");
+
+    const trackTop = resolveIllustratedTopPack2D("track_jacket");
+    expect(trackTop?.id).toBe("track_jacket");
+    expect(trackTop?.shortSleeve).toBe(false);
+    expect(trackTop?.openCollar).toBe(true);
+    expect(trackTop?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+    expect(trackTop?.accentMasks?.[180]).toContain("mask-angle-180.webp");
+
+    const trackPants = resolveIllustratedBottomPack2D("track_pants");
+    expect(trackPants?.id).toBe("track_pants");
+    expect(trackPants?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+    expect(trackPants?.accentMasks?.[90]).toContain("mask-angle-90.webp");
+
+    const runners = resolveIllustratedFootwearPack2D("running_shoes");
+    expect(runners?.id).toBe("running_shoes");
+    expect(runners?.lowCut).toBe(true);
+    expect(runners?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+
+    const athFace = resolveIllustratedFacePack2D("athletic");
+    expect(athFace?.id).toBe("athletic");
+    expect(athFace?.angles[0]?.eyeLeftBase).toContain(
+      "determined-athletic/eye-left-base-angle-0.webp",
+    );
+    expect(athFace?.angles[90]?.eyeRightBase).toBeUndefined();
+    expect(athFace?.angles[315]?.mouth).toContain("determined-athletic/mouth-angle-315.webp");
+
+    const mixedSet4 = resolveIllustratedFacePacks2D({
+      eyeStyle: "athletic",
+      browStyle: "athletic",
+      noseStyle: "sharp",
+      mouthStyle: "fierce",
+    });
+    expect(mixedSet4.eyes?.id).toBe("athletic");
+    expect(mixedSet4.brows?.id).toBe("athletic");
+    expect(mixedSet4.nose?.id).toBe("sharp");
+    expect(mixedSet4.mouth?.id).toBe("fierce");
+
+    const availablePresets = getAvailableStylePresets2D();
+    expect(availablePresets.some((p) => p.id === "track-star-white")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "varsity-ace-navy")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "crimson-sprinter")).toBe(true);
+  });
 });

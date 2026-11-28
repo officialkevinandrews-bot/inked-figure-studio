@@ -62,7 +62,7 @@ export interface IllustratedFaceAngleAssets2D {
 }
 
 export interface IllustratedFacePack2D {
-  id: "sharp" | "cool" | "fierce";
+  id: "sharp" | "cool" | "fierce" | "athletic";
   name: string;
   /** False while 2K art assets are queued/unverified so the live UI never hits 404s. Defaults to true. */
   ready?: boolean;
@@ -173,6 +173,19 @@ export const ILLUSTRATED_HAIR_PACKS_2D: IllustratedHairPack2D[] = [
     refHeadRx: 46,
     refHeadRy: 61,
   },
+  {
+    id: "undercut",
+    name: "Spiky Undercut",
+    ready: true,
+    frontFrames: angleMap("/characters/parts/hair/undercut", "front", ALL8),
+    backFrames: angleMap("/characters/parts/hair/undercut", "back", ALL8),
+    canvasW: 280,
+    canvasH: 280,
+    pivotX: 140,
+    pivotY: 148,
+    refHeadRx: 46,
+    refHeadRy: 61,
+  },
 ];
 
 export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -221,6 +234,20 @@ export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
     shortSleeve: false,
     openCollar: true,
   },
+  {
+    id: "track_jacket",
+    name: "Track Jacket + Tee",
+    ready: true,
+    slot: "top",
+    frames: angleMap("/characters/parts/tops/track-jacket-tee", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/tops/track-jacket-tee", "mask", ALL8),
+    primaryLabel: "Track Jacket (RGB)",
+    accentLabel: "Stripes & Tee (RGB)",
+    defaultPrimary: "#1e3a5f",
+    defaultAccent: "#f8fafc",
+    shortSleeve: false,
+    openCollar: true,
+  },
 ];
 
 export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -254,6 +281,18 @@ export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
     defaultPrimary: "#27272a",
     defaultAccent: "#cbd5e1",
     hasCutouts: true,
+  },
+  {
+    id: "track_pants",
+    name: "Striped Track Pants",
+    ready: true,
+    slot: "bottom",
+    frames: angleMap("/characters/parts/bottoms/track-pants", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/bottoms/track-pants", "mask", ALL8),
+    primaryLabel: "Track Pants (RGB)",
+    accentLabel: "Side Stripes & Cord (RGB)",
+    defaultPrimary: "#1e3a5f",
+    defaultAccent: "#f8fafc",
   },
 ];
 
@@ -295,6 +334,19 @@ export const ILLUSTRATED_FOOTWEAR_PACKS_2D: IllustratedClothingPack2D[] = [
     defaultPrimary: "#18181b",
     defaultAccent: "#0f172a",
     overBottom: true,
+  },
+  {
+    id: "running_shoes",
+    name: "Running Sneakers",
+    ready: true,
+    slot: "footwear",
+    frames: angleMap("/characters/parts/footwear/running-shoes", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/footwear/running-shoes", "mask", ALL8),
+    primaryLabel: "Sneaker Upper (RGB)",
+    accentLabel: "Midsole & Trim (RGB)",
+    defaultPrimary: "#1e293b",
+    defaultAccent: "#f8fafc",
+    lowCut: true,
   },
 ];
 
@@ -358,6 +410,21 @@ export const ILLUSTRATED_FACE_PACKS_2D: IllustratedFacePack2D[] = [
     name: "Fierce Smirk",
     ready: true,
     angles: buildFaceAngles("/characters/parts/face/fierce-smirk"),
+    eyeW: 72,
+    eyeH: 56,
+    browW: 72,
+    browH: 40,
+    noseW: 56,
+    noseH: 56,
+    mouthW: 72,
+    mouthH: 44,
+    featureScaleRef: 2.0,
+  },
+  {
+    id: "athletic",
+    name: "Determined Athletic",
+    ready: true,
+    angles: buildFaceAngles("/characters/parts/face/determined-athletic"),
     eyeW: 72,
     eyeH: 56,
     browW: 72,
@@ -545,6 +612,78 @@ export const CHARACTER_STYLE_PRESETS_2D: CharacterStylePreset2D[] = [
       footwear: "combat_boots",
       footwearColor: "#18181b",
       footwearAccentColor: "#0f172a",
+    },
+  },
+  {
+    id: "track-star-white",
+    name: "Track Star (Classic White)",
+    subtitle: "Silver Undercut · White Tracksuit + Slate Stripes + Runners",
+    hair: { style: "undercut", color: "#e2e8f0" },
+    face: {
+      eyeStyle: "athletic",
+      browStyle: "athletic",
+      noseStyle: "athletic",
+      mouthStyle: "athletic",
+      eyeColor: "#785842",
+    },
+    clothes: {
+      top: "track_jacket",
+      topColor: "#f8fafc",
+      topAccentColor: "#cbd5e1",
+      bottom: "track_pants",
+      bottomColor: "#f8fafc",
+      bottomAccentColor: "#94a3b8",
+      footwear: "running_shoes",
+      footwearColor: "#f8fafc",
+      footwearAccentColor: "#cbd5e1",
+    },
+  },
+  {
+    id: "varsity-ace-navy",
+    name: "Varsity Ace (Navy & White)",
+    subtitle: "Jet Black Undercut · Navy Tracksuit + White Stripes + Runners",
+    hair: { style: "undercut", color: "#1e2433" },
+    face: {
+      eyeStyle: "athletic",
+      browStyle: "athletic",
+      noseStyle: "athletic",
+      mouthStyle: "athletic",
+      eyeColor: "#2563eb",
+    },
+    clothes: {
+      top: "track_jacket",
+      topColor: "#1e3a5f",
+      topAccentColor: "#f8fafc",
+      bottom: "track_pants",
+      bottomColor: "#1e3a5f",
+      bottomAccentColor: "#f8fafc",
+      footwear: "running_shoes",
+      footwearColor: "#1e3a5f",
+      footwearAccentColor: "#f8fafc",
+    },
+  },
+  {
+    id: "crimson-sprinter",
+    name: "Crimson Sprinter (Black & Red)",
+    subtitle: "Charcoal Undercut · Black Tracksuit + Crimson Stripes + Runners",
+    hair: { style: "undercut", color: "#27272a" },
+    face: {
+      eyeStyle: "athletic",
+      browStyle: "athletic",
+      noseStyle: "athletic",
+      mouthStyle: "athletic",
+      eyeColor: "#dc2626",
+    },
+    clothes: {
+      top: "track_jacket",
+      topColor: "#18181b",
+      topAccentColor: "#dc2626",
+      bottom: "track_pants",
+      bottomColor: "#18181b",
+      bottomAccentColor: "#dc2626",
+      footwear: "running_shoes",
+      footwearColor: "#18181b",
+      footwearAccentColor: "#dc2626",
     },
   },
 ];
