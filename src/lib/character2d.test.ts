@@ -540,4 +540,46 @@ describe("2D Character Creator Studio data model & Model #1", () => {
     expect(availablePresets.some((p) => p.id === "varsity-ace-navy")).toBe(true);
     expect(availablePresets.some((p) => p.id === "crimson-sprinter")).toBe(true);
   });
+
+  it("resolves Set 5 Cozy Crewneck/Chinos packs, lowCut slip-ons, Warm Gentle face mix-and-match, and Cozy presets", () => {
+    expect(resolveIllustratedHairPack2D("wavy_fluff")?.id).toBe("wavy_fluff");
+
+    const sweaterTop = resolveIllustratedTopPack2D("crewneck_sweater");
+    expect(sweaterTop?.id).toBe("crewneck_sweater");
+    expect(sweaterTop?.shortSleeve).toBe(false);
+    expect(sweaterTop?.openCollar).toBe(false);
+    expect(sweaterTop?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+    expect(sweaterTop?.accentMasks?.[180]).toContain("mask-angle-180.webp");
+
+    const chinos = resolveIllustratedBottomPack2D("relaxed_chinos");
+    expect(chinos?.id).toBe("relaxed_chinos");
+    expect(chinos?.frames[0]).toContain("relaxed-chinos/base-angle-0.webp");
+
+    const slipons = resolveIllustratedFootwearPack2D("canvas_slipons");
+    expect(slipons?.id).toBe("canvas_slipons");
+    expect(slipons?.lowCut).toBe(true);
+    expect(slipons?.accentMasks?.[0]).toContain("mask-angle-0.webp");
+
+    const gentleFace = resolveIllustratedFacePack2D("gentle");
+    expect(gentleFace?.id).toBe("gentle");
+    expect(gentleFace?.angles[0]?.eyeLeftBase).toContain("warm-gentle/eye-left-base-angle-0.webp");
+    expect(gentleFace?.angles[90]?.eyeRightBase).toBeUndefined();
+    expect(gentleFace?.angles[315]?.mouth).toContain("warm-gentle/mouth-angle-315.webp");
+
+    const mixedSet5 = resolveIllustratedFacePacks2D({
+      eyeStyle: "gentle",
+      browStyle: "gentle",
+      noseStyle: "athletic",
+      mouthStyle: "gentle",
+    });
+    expect(mixedSet5.eyes?.id).toBe("gentle");
+    expect(mixedSet5.brows?.id).toBe("gentle");
+    expect(mixedSet5.nose?.id).toBe("athletic");
+    expect(mixedSet5.mouth?.id).toBe("gentle");
+
+    const availablePresets = getAvailableStylePresets2D();
+    expect(availablePresets.some((p) => p.id === "cozy-minimalist-white")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "autumn-cafe-oatmeal")).toBe(true);
+    expect(availablePresets.some((p) => p.id === "midnight-lounge-sage")).toBe(true);
+  });
 });

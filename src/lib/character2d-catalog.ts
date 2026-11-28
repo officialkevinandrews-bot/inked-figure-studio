@@ -62,7 +62,7 @@ export interface IllustratedFaceAngleAssets2D {
 }
 
 export interface IllustratedFacePack2D {
-  id: "sharp" | "cool" | "fierce" | "athletic";
+  id: "sharp" | "cool" | "fierce" | "athletic" | "gentle";
   name: string;
   /** False while 2K art assets are queued/unverified so the live UI never hits 404s. Defaults to true. */
   ready?: boolean;
@@ -186,6 +186,19 @@ export const ILLUSTRATED_HAIR_PACKS_2D: IllustratedHairPack2D[] = [
     refHeadRx: 46,
     refHeadRy: 61,
   },
+  {
+    id: "wavy_fluff",
+    name: "Fluffy Wavy Part",
+    ready: true,
+    frontFrames: angleMap("/characters/parts/hair/wavy-fluff", "front", ALL8),
+    backFrames: angleMap("/characters/parts/hair/wavy-fluff", "back", ALL8),
+    canvasW: 280,
+    canvasH: 280,
+    pivotX: 140,
+    pivotY: 148,
+    refHeadRx: 46,
+    refHeadRy: 61,
+  },
 ];
 
 export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -248,6 +261,20 @@ export const ILLUSTRATED_TOP_PACKS_2D: IllustratedClothingPack2D[] = [
     shortSleeve: false,
     openCollar: true,
   },
+  {
+    id: "crewneck_sweater",
+    name: "Crewneck Sweater",
+    ready: true,
+    slot: "top",
+    frames: angleMap("/characters/parts/tops/crewneck-sweater", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/tops/crewneck-sweater", "mask", ALL8),
+    primaryLabel: "Sweater Knit (RGB)",
+    accentLabel: "Ribbed Collar & Cuffs (RGB)",
+    defaultPrimary: "#f5f0e6",
+    defaultAccent: "#f5f0e6",
+    shortSleeve: false,
+    openCollar: false,
+  },
 ];
 
 export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
@@ -293,6 +320,15 @@ export const ILLUSTRATED_BOTTOM_PACKS_2D: IllustratedClothingPack2D[] = [
     accentLabel: "Side Stripes & Cord (RGB)",
     defaultPrimary: "#1e3a5f",
     defaultAccent: "#f8fafc",
+  },
+  {
+    id: "relaxed_chinos",
+    name: "Relaxed Chinos",
+    ready: true,
+    slot: "bottom",
+    frames: angleMap("/characters/parts/bottoms/relaxed-chinos", "base", ALL8),
+    primaryLabel: "Chinos Color (RGB)",
+    defaultPrimary: "#d6ccb8",
   },
 ];
 
@@ -346,6 +382,19 @@ export const ILLUSTRATED_FOOTWEAR_PACKS_2D: IllustratedClothingPack2D[] = [
     accentLabel: "Midsole & Trim (RGB)",
     defaultPrimary: "#1e293b",
     defaultAccent: "#f8fafc",
+    lowCut: true,
+  },
+  {
+    id: "canvas_slipons",
+    name: "Canvas Slip-Ons",
+    ready: true,
+    slot: "footwear",
+    frames: angleMap("/characters/parts/footwear/canvas-slipons", "base", ALL8),
+    accentMasks: angleMap("/characters/parts/footwear/canvas-slipons", "mask", ALL8),
+    primaryLabel: "Canvas Upper (RGB)",
+    accentLabel: "Vulcanized Sole (RGB)",
+    defaultPrimary: "#f8fafc",
+    defaultAccent: "#ffffff",
     lowCut: true,
   },
 ];
@@ -425,6 +474,21 @@ export const ILLUSTRATED_FACE_PACKS_2D: IllustratedFacePack2D[] = [
     name: "Determined Athletic",
     ready: true,
     angles: buildFaceAngles("/characters/parts/face/determined-athletic"),
+    eyeW: 72,
+    eyeH: 56,
+    browW: 72,
+    browH: 40,
+    noseW: 56,
+    noseH: 56,
+    mouthW: 72,
+    mouthH: 44,
+    featureScaleRef: 2.0,
+  },
+  {
+    id: "gentle",
+    name: "Warm Gentle",
+    ready: true,
+    angles: buildFaceAngles("/characters/parts/face/warm-gentle"),
     eyeW: 72,
     eyeH: 56,
     browW: 72,
@@ -684,6 +748,75 @@ export const CHARACTER_STYLE_PRESETS_2D: CharacterStylePreset2D[] = [
       footwear: "running_shoes",
       footwearColor: "#18181b",
       footwearAccentColor: "#dc2626",
+    },
+  },
+  {
+    id: "cozy-minimalist-white",
+    name: "Cozy Minimalist (Classic White)",
+    subtitle: "Silver Fluffy Wavy Hair · White Crewneck + Chinos + Slip-Ons",
+    hair: { style: "wavy_fluff", color: "#e8edf5" },
+    face: {
+      eyeStyle: "gentle",
+      browStyle: "gentle",
+      noseStyle: "gentle",
+      mouthStyle: "gentle",
+      eyeColor: "#7c5840",
+    },
+    clothes: {
+      top: "crewneck_sweater",
+      topColor: "#f8fafc",
+      topAccentColor: "#f8fafc",
+      bottom: "relaxed_chinos",
+      bottomColor: "#f8fafc",
+      footwear: "canvas_slipons",
+      footwearColor: "#f8fafc",
+      footwearAccentColor: "#ffffff",
+    },
+  },
+  {
+    id: "autumn-cafe-oatmeal",
+    name: "Autumn Cafe (Oatmeal & Khaki)",
+    subtitle: "Chestnut Fluffy Wavy Hair · Oatmeal Knit + Khaki Chinos + Slip-Ons",
+    hair: { style: "wavy_fluff", color: "#5c4033" },
+    face: {
+      eyeStyle: "gentle",
+      browStyle: "gentle",
+      noseStyle: "gentle",
+      mouthStyle: "gentle",
+      eyeColor: "#92400e",
+    },
+    clothes: {
+      top: "crewneck_sweater",
+      topColor: "#ebe2d2",
+      topAccentColor: "#d6c7b0",
+      bottom: "relaxed_chinos",
+      bottomColor: "#9c896c",
+      footwear: "canvas_slipons",
+      footwearColor: "#e7dfd3",
+      footwearAccentColor: "#ffffff",
+    },
+  },
+  {
+    id: "midnight-lounge-sage",
+    name: "Midnight Lounge (Sage & Charcoal)",
+    subtitle: "Soft Black Wavy Hair · Sage Sweater + Charcoal Chinos + Slip-Ons",
+    hair: { style: "wavy_fluff", color: "#232733" },
+    face: {
+      eyeStyle: "gentle",
+      browStyle: "gentle",
+      noseStyle: "gentle",
+      mouthStyle: "gentle",
+      eyeColor: "#3b82f6",
+    },
+    clothes: {
+      top: "crewneck_sweater",
+      topColor: "#4b6b5c",
+      topAccentColor: "#3b574a",
+      bottom: "relaxed_chinos",
+      bottomColor: "#27272a",
+      footwear: "canvas_slipons",
+      footwearColor: "#1f2937",
+      footwearAccentColor: "#f8fafc",
     },
   },
 ];

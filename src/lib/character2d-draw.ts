@@ -1317,7 +1317,7 @@ function drawShoeUnit(
   ctx: C,
   ankle: BodyPoint2D,
   toe: BodyPoint2D,
-  style: "sneakers" | "loafers" | "combat_boots" | "running_shoes" | "boots",
+  style: "sneakers" | "loafers" | "combat_boots" | "running_shoes" | "canvas_slipons" | "boots",
   angle: Angle2D,
   baseCol: string,
   accentCol: string,
@@ -2379,6 +2379,7 @@ function drawAnimeBrow2D(
     cool: 2.1,
     fierce: 2.6,
     athletic: 3.2,
+    gentle: 2.3,
     soft: 2.4,
     flat: 2.6,
   };

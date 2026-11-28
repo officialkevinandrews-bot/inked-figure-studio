@@ -145,13 +145,14 @@ export type EyeStyle2D =
   | "gentle"
   | "stoic";
 export type BrowStyle2D =
-  "none" | "sharp" | "cool" | "fierce" | "athletic" | "thin" | "bold" | "soft" | "flat";
+  "none" | "sharp" | "cool" | "fierce" | "athletic" | "gentle" | "thin" | "bold" | "soft" | "flat";
 export type NoseStyle2D =
   | "none"
   | "sharp"
   | "cool"
   | "fierce"
   | "athletic"
+  | "gentle"
   | "subtle"
   | "wedge"
   | "classic"
@@ -163,6 +164,7 @@ export type MouthStyle2D =
   | "cool"
   | "fierce"
   | "athletic"
+  | "gentle"
   | "line"
   | "grin"
   | "smile"
@@ -176,21 +178,38 @@ export type Expression2DId =
 export type FaceFx2D = "blush" | "sweat" | "anger" | "tears" | "gloom";
 
 export type HairStyle2D =
-  "none" | "spiky" | "curtains" | "wolfcut" | "undercut" | "messy" | "short" | "slick" | "long";
+  | "none"
+  | "spiky"
+  | "curtains"
+  | "wolfcut"
+  | "undercut"
+  | "wavy_fluff"
+  | "messy"
+  | "short"
+  | "slick"
+  | "long";
 export type TopStyle2D =
   | "none"
   | "zip_hoodie_tee"
   | "blazer"
   | "biker_jacket"
   | "track_jacket"
+  | "crewneck_sweater"
   | "hoodie"
   | "tshirt"
   | "longsleeve"
   | "zip_jacket";
 export type BottomStyle2D =
-  "none" | "cargo" | "trousers" | "ripped_jeans" | "track_pants" | "jeans" | "shorts";
+  | "none"
+  | "cargo"
+  | "trousers"
+  | "ripped_jeans"
+  | "track_pants"
+  | "relaxed_chinos"
+  | "jeans"
+  | "shorts";
 export type FootwearStyle2D =
-  "none" | "sneakers" | "loafers" | "combat_boots" | "running_shoes" | "boots";
+  "none" | "sneakers" | "loafers" | "combat_boots" | "running_shoes" | "canvas_slipons" | "boots";
 
 export interface CustomLayerTransform2D {
   x: number;
@@ -291,6 +310,7 @@ export const EYE_STYLE_LABELS_2D: Partial<Record<EyeStyle2D, string>> = {
   cool: "Cool Narrow",
   fierce: "Fierce Smirk",
   athletic: "Determined Athletic",
+  gentle: "Warm Gentle",
 };
 
 export const BROW_STYLE_LABELS_2D: Partial<Record<BrowStyle2D, string>> = {
@@ -299,6 +319,7 @@ export const BROW_STYLE_LABELS_2D: Partial<Record<BrowStyle2D, string>> = {
   cool: "Cool Narrow",
   fierce: "Fierce Smirk",
   athletic: "Determined Athletic",
+  gentle: "Warm Gentle",
 };
 
 export const NOSE_STYLE_LABELS_2D: Partial<Record<NoseStyle2D, string>> = {
@@ -307,6 +328,7 @@ export const NOSE_STYLE_LABELS_2D: Partial<Record<NoseStyle2D, string>> = {
   cool: "Cool Narrow",
   fierce: "Fierce Smirk",
   athletic: "Determined Athletic",
+  gentle: "Warm Gentle",
 };
 
 export const MOUTH_STYLE_LABELS_2D: Partial<Record<MouthStyle2D, string>> = {
@@ -315,6 +337,7 @@ export const MOUTH_STYLE_LABELS_2D: Partial<Record<MouthStyle2D, string>> = {
   cool: "Cool Narrow",
   fierce: "Fierce Smirk",
   athletic: "Determined Athletic",
+  gentle: "Warm Gentle",
 };
 
 export const EXPRESSION_PRESETS_2D: Record<
@@ -350,6 +373,7 @@ export const HAIR_STYLE_LABELS_2D: Partial<Record<HairStyle2D, string>> = {
   curtains: "Center-Part Curtains",
   wolfcut: "Shaggy Wolf Cut",
   undercut: "Spiky Undercut",
+  wavy_fluff: "Fluffy Wavy Part",
 };
 
 export const TOP_STYLE_LABELS_2D: Partial<Record<TopStyle2D, string>> = {
@@ -358,6 +382,7 @@ export const TOP_STYLE_LABELS_2D: Partial<Record<TopStyle2D, string>> = {
   blazer: "Suit Blazer + Shirt",
   biker_jacket: "Biker Jacket + Skull Tee",
   track_jacket: "Track Jacket + Tee",
+  crewneck_sweater: "Crewneck Sweater",
 };
 
 export const BOTTOM_STYLE_LABELS_2D: Partial<Record<BottomStyle2D, string>> = {
@@ -366,6 +391,7 @@ export const BOTTOM_STYLE_LABELS_2D: Partial<Record<BottomStyle2D, string>> = {
   trousers: "Dress Trousers",
   ripped_jeans: "Ripped Biker Jeans",
   track_pants: "Striped Track Pants",
+  relaxed_chinos: "Relaxed Chinos",
 };
 
 export const FOOTWEAR_STYLE_LABELS_2D: Partial<Record<FootwearStyle2D, string>> = {
@@ -374,6 +400,7 @@ export const FOOTWEAR_STYLE_LABELS_2D: Partial<Record<FootwearStyle2D, string>> 
   loafers: "Dress Loafers",
   combat_boots: "Combat Lace Boots",
   running_shoes: "Running Sneakers",
+  canvas_slipons: "Canvas Slip-Ons",
 };
 
 export const SKIN_PRESETS_2D: { label: string; color: string | null }[] = [
