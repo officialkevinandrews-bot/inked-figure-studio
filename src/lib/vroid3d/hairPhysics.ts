@@ -161,8 +161,27 @@ export class HairPhysicsSimulator {
     this.hasPrevHead = false;
   }
 
+  /** Updates rest spline points in-place for an editable strand while dragging so physics stays in sync. */
+  public updateChainRestPoints(strandId: string, points: THREE.Vector3[]): void {
+    for (const chain of this.chains) {
+      if (chain.strand.id !== strandId) continue;
+      if (chain.restLocal.length === points.length) {
+        for (let i = 0; i < points.length; i++) {
+          chain.restLocal[i]!.copy(points[i]!);
+          chain.posLocal[i]!.copy(points[i]!);
+          chain.velLocal[i]!.set(0, 0, 0);
+          if (i > 0) {
+            chain.segLengths[i - 1] = chain.restLocal[i]!.distanceTo(chain.restLocal[i - 1]!);
+          }
+        }
+      }
+    }
+  }
+
   /**
    * Advances spring & wind simulation by `dt` seconds and updates extruded hair meshes in-place.
+   * When `excludedStrandId` is supplied, that strand stays pinned to its exact rest spline so
+   * interactive 3D control handles remain 100% aligned during editing.
    */
   public step(
     dt: number,
@@ -171,6 +190,7 @@ export class HairPhysicsSimulator {
     headWorldPos: THREE.Vector3,
     headWorldQuat: THREE.Quaternion,
     ellipsoid: [number, number, number],
+    excludedStrandId?: string | null,
   ): void {
     if (!physics.enabled || physics.paused || this.chains.length === 0) {
       this.prevHeadWorldPos.copy(headWorldPos);
@@ -226,6 +246,27 @@ export class HairPhysicsSimulator {
     for (const chain of this.chains) {
       const nCount = chain.posLocal.length;
       if (nCount < 2) continue;
+
+      // Pin the actively edited strand cleanly to its exact sculpted rest curve
+      if (excludedStrandId && chain.strand.id === excludedStrandId) {
+        let displaced = false;
+        for (let i = 0; i < nCount; i++) {
+          if (chain.posLocal[i]!.distanceToSquared(chain.restLocal[i]!) > 1e-8) {
+            displaced = true;
+          }
+          chain.posLocal[i]!.copy(chain.restLocal[i]!);
+          chain.velLocal[i]!.set(0, 0, 0);
+        }
+        if (displaced) {
+          updateStrandGeometryPositions(
+            chain.mesh.geometry,
+            chain.strand,
+            chain.restLocal,
+            chain.mirrorSign,
+          );
+        }
+        continue;
+      }
 
       // Mirror wind X into local mirrored coordinate when strand is mirrored across X=0
       const gust =

@@ -25,18 +25,18 @@ export interface HairColorCalibration {
 }
 
 export const DEFAULT_HAIR_CALIBRATION: HairColorCalibration = {
-  baseColor: "#242c42",
-  highlightColor: "#93c5fd",
-  shadowRootColor: "#111522",
-  rootShadowStrength: 0.62,
+  baseColor: "#232b40",
+  highlightColor: "#a5c8ff",
+  shadowRootColor: "#101420",
+  rootShadowStrength: 0.65,
   baseBrightness: 0,
-  baseContrast: 0.08,
-  highlightIntensity: 0.72,
+  baseContrast: 0.06,
+  highlightIntensity: 0.44,
   highlightPosition: 0.34,
-  highlightWidth: 0.16,
+  highlightWidth: 0.15,
   strandOpacity: 1.0,
-  baseTexturePreset: "shonen-sharp",
-  highlightPreset: "zigzag-anime",
+  baseTexturePreset: "anime-silky",
+  highlightPreset: "angel-ring",
 };
 
 export const HAIR_BASE_TEXTURE_LABELS: Record<HairBaseTexturePreset, string> = {
@@ -204,8 +204,8 @@ export class HairMaterialController {
       emissiveMap: this.highlightTexture,
       emissive: new THREE.Color(DEFAULT_HAIR_CALIBRATION.highlightColor),
       emissiveIntensity: DEFAULT_HAIR_CALIBRATION.highlightIntensity,
-      roughness: 0.44,
-      metalness: 0.08,
+      roughness: 0.5,
+      metalness: 0.06,
       side: THREE.DoubleSide,
     });
 
@@ -289,38 +289,41 @@ export class HairMaterialController {
       ctx.fillStyle = sideDark;
       ctx.fillRect(0, 0, W, H);
 
-      // Fiber striations tailored by preset
+      // Silky multi-width vertical hair fibers tailored by preset
       const strandCount =
         cal.baseTexturePreset === "fine-strands"
-          ? 76
+          ? 88
           : cal.baseTexturePreset === "soft-watercolor"
-            ? 14
+            ? 18
             : cal.baseTexturePreset === "anime-silky"
-              ? 36
-              : 24;
+              ? 48
+              : 28;
       const maxAlpha =
         cal.baseTexturePreset === "shonen-sharp"
-          ? 0.22
+          ? 0.2
           : cal.baseTexturePreset === "soft-watercolor"
-            ? 0.09
-            : 0.16;
+            ? 0.08
+            : 0.13;
 
       for (let i = 0; i < strandCount; i++) {
         const uPos = ((i + 0.5) / strandCount) * W;
         const isDark = i % 3 === 0;
+        const fiberAlpha = isDark ? maxAlpha : maxAlpha * 0.65;
         ctx.strokeStyle = isDark
-          ? `rgba(8, 10, 18, ${maxAlpha})`
-          : `rgba(255, 255, 255, ${maxAlpha * 0.72})`;
+          ? `rgba(8, 10, 18, ${fiberAlpha})`
+          : `rgba(255, 255, 255, ${fiberAlpha})`;
         ctx.lineWidth =
           cal.baseTexturePreset === "fine-strands"
-            ? 2.2
+            ? 1.8
             : cal.baseTexturePreset === "soft-watercolor"
-              ? 18
-              : 6.5;
+              ? 16
+              : i % 2 === 0
+                ? 4.8
+                : 2.6;
         ctx.beginPath();
         ctx.moveTo(uPos, 0);
-        const midDrift = Math.sin(i * 1.9) * (W * 0.025);
-        ctx.quadraticCurveTo(W * 0.5 + (uPos - W * 0.5) * 0.8 + midDrift, H * 0.5, uPos, H);
+        const midDrift = Math.sin(i * 1.9) * (W * 0.02);
+        ctx.quadraticCurveTo(W * 0.5 + (uPos - W * 0.5) * 0.84 + midDrift, H * 0.5, uPos, H);
         ctx.stroke();
       }
     }
@@ -358,42 +361,62 @@ export class HairMaterialController {
     ctx.fillStyle = hlHex;
 
     if (cal.highlightPreset === "zigzag-anime") {
-      // Classic sharp anime specular ribbon with notched vertical tooth gaps
+      // Feathered anime specular ribbon with soft vertical gradient + crisp notched breaks
+      const zigGrad = ctx.createLinearGradient(0, cy - bandH * 0.58, 0, cy + bandH * 0.58);
+      zigGrad.addColorStop(0, "rgba(0,0,0,0)");
+      zigGrad.addColorStop(0.28, hlHex);
+      zigGrad.addColorStop(0.65, hlHex);
+      zigGrad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = zigGrad;
+
       const teeth = 7;
       ctx.beginPath();
       for (let i = 0; i <= teeth; i++) {
         const x = (i / teeth) * W;
-        const notch = i % 2 === 0 ? -bandH * 0.45 : -bandH * 0.14;
+        const notch = i % 2 === 0 ? -bandH * 0.44 : -bandH * 0.14;
         if (i === 0) ctx.moveTo(x, cy + notch);
         else ctx.lineTo(x, cy + notch);
       }
       for (let i = teeth; i >= 0; i--) {
         const x = (i / teeth) * W;
-        const notch = i % 2 === 0 ? bandH * 0.22 : bandH * 0.48;
+        const notch = i % 2 === 0 ? bandH * 0.2 : bandH * 0.46;
         ctx.lineTo(x, cy + notch);
       }
       ctx.closePath();
-      ctx.filter = "blur(4px)";
+      ctx.filter = "blur(6px)";
       ctx.fill();
 
-      // Secondary lower sliver
-      ctx.globalAlpha = 0.55;
-      ctx.fillRect(0, cy + bandH * 0.68, W, bandH * 0.12);
+      ctx.filter = "none";
+      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      for (let x = 36; x < W; x += 84) {
+        ctx.fillRect(x, cy - bandH * 0.48, 8, bandH * 0.96);
+      }
+
+      // Delicate lower secondary sheen sliver
+      ctx.globalAlpha = 0.36;
+      ctx.fillStyle = hlHex;
+      ctx.fillRect(0, cy + bandH * 0.64, W, bandH * 0.08);
     } else if (cal.highlightPreset === "angel-ring") {
-      // Silky segmented anime halo band with soft vertical shine breaks
-      const bandGrad = ctx.createLinearGradient(0, cy - bandH * 0.6, 0, cy + bandH * 0.6);
+      // Soft curved anime halo band with gentle white center crest and silky vertical strand gaps
+      const bandGrad = ctx.createLinearGradient(0, cy - bandH * 0.72, 0, cy + bandH * 0.72);
       bandGrad.addColorStop(0, "rgba(0,0,0,0)");
-      bandGrad.addColorStop(0.28, hlHex);
-      bandGrad.addColorStop(0.55, "#ffffff");
-      bandGrad.addColorStop(0.75, hlHex);
+      bandGrad.addColorStop(0.24, hlHex);
+      bandGrad.addColorStop(0.5, "#ffffff");
+      bandGrad.addColorStop(0.76, hlHex);
       bandGrad.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = bandGrad;
-      ctx.fillRect(0, cy - bandH * 0.6, W, bandH * 1.2);
+      ctx.filter = "blur(4px)";
+      ctx.fillRect(0, cy - bandH * 0.72, W, bandH * 1.44);
 
-      // Subtle strand cutouts
-      ctx.fillStyle = "rgba(0,0,0,0.45)";
-      for (let x = 28; x < W; x += 64) {
-        ctx.fillRect(x, cy - bandH * 0.55, 14, bandH * 1.1);
+      ctx.filter = "none";
+      // Fine silky fiber breaks for VRoid-style anime specular shine
+      ctx.fillStyle = "rgba(0,0,0,0.52)";
+      for (let x = 22; x < W; x += 48) {
+        ctx.fillRect(x, cy - bandH * 0.62, 10, bandH * 1.24);
+      }
+      ctx.fillStyle = "rgba(0,0,0,0.28)";
+      for (let x = 44; x < W; x += 48) {
+        ctx.fillRect(x, cy - bandH * 0.45, 5, bandH * 0.9);
       }
     } else if (cal.highlightPreset === "sparkle-sheen") {
       // Soft band + crisp diamond glints

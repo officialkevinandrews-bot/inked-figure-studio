@@ -1,5 +1,11 @@
 import { userLsGet, userLsSet } from "../user-storage";
-import { createDefaultHairGuides, type HairGroupId, type HairGuideConfig } from "./hairGuides";
+import {
+  createDefaultHairGuides,
+  DEFAULT_SCULPTING_CAGE,
+  type HairGroupId,
+  type HairGuideConfig,
+  type SculptingCageConfig,
+} from "./hairGuides";
 import { DEFAULT_HAIR_CALIBRATION, type HairColorCalibration } from "./hairMaterials";
 import { DEFAULT_HAIR_PHYSICS, type HairPhysicsState } from "./hairPhysics";
 import {
@@ -14,6 +20,8 @@ export interface HairProjectState {
   showScalpCap: boolean;
   activeGroup: HairGroupId;
   guides: HairGuideConfig[];
+  sculptingCage: SculptingCageConfig;
+  excludedProceduralIds: string[];
   proceduralByGroup: Record<HairGroupId, ProceduralHairParams>;
   /** Hand-drawn and converted editable spline strands. */
   editableStrands: HairStrandData[];
@@ -29,6 +37,8 @@ export interface HairShapePreset {
   createdAt: number;
   showScalpCap: boolean;
   guides: HairGuideConfig[];
+  sculptingCage?: SculptingCageConfig;
+  excludedProceduralIds?: string[];
   proceduralByGroup: Record<HairGroupId, ProceduralHairParams>;
   editableStrands: HairStrandData[];
   calibration: HairColorCalibration;
@@ -60,6 +70,23 @@ function cloneStrands(strands: HairStrandData[]): HairStrandData[] {
     ...s,
     points: s.points.map((p) => [p[0], p[1], p[2]]),
   }));
+}
+
+/** Deep-clones `HairProjectState` for immutable Undo/Redo history snapshots. */
+export function cloneHairProjectState(state: HairProjectState): HairProjectState {
+  return {
+    activePresetId: state.activePresetId,
+    showGuides: state.showGuides,
+    showScalpCap: state.showScalpCap,
+    activeGroup: state.activeGroup,
+    guides: cloneGuides(state.guides),
+    sculptingCage: { ...state.sculptingCage },
+    excludedProceduralIds: [...state.excludedProceduralIds],
+    proceduralByGroup: cloneProcedural(state.proceduralByGroup),
+    editableStrands: cloneStrands(state.editableStrands),
+    calibration: { ...state.calibration },
+    physics: { ...state.physics },
+  };
 }
 
 /** 5 anatomically sculpted built-in starter hairstyles for immediate VRoid workflow. */
@@ -111,7 +138,12 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       },
     },
     editableStrands: [],
-    calibration: { ...DEFAULT_HAIR_CALIBRATION },
+    calibration: {
+      ...DEFAULT_HAIR_CALIBRATION,
+      highlightIntensity: 0.44,
+      highlightPreset: "angel-ring",
+      baseTexturePreset: "anime-silky",
+    },
   },
 
   // 2. Curtain Part
@@ -174,10 +206,10 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
     calibration: {
       ...DEFAULT_HAIR_CALIBRATION,
       baseColor: "#c9d2e3",
-      highlightColor: "#ffffff",
+      highlightColor: "#f8fafc",
       shadowRootColor: "#6e7a94",
-      rootShadowStrength: 0.55,
-      highlightIntensity: 0.58,
+      rootShadowStrength: 0.58,
+      highlightIntensity: 0.38,
       highlightPreset: "angel-ring",
       baseTexturePreset: "anime-silky",
     },
@@ -211,6 +243,7 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       }
       return g;
     }),
+    sculptingCage: { ...DEFAULT_SCULPTING_CAGE, length: 1.25, flare: 0.16 },
     proceduralByGroup: {
       bangs: {
         ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs,
@@ -246,7 +279,8 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       highlightColor: "#fda4af",
       shadowRootColor: "#2f0b15",
       highlightPreset: "zigzag-anime",
-      highlightIntensity: 0.68,
+      highlightIntensity: 0.45,
+      baseTexturePreset: "shonen-sharp",
     },
   },
 
@@ -279,6 +313,7 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       }
       return { ...g, visible: false };
     }),
+    sculptingCage: { ...DEFAULT_SCULPTING_CAGE, length: 1.65, flare: 0.04, curveInward: 0.08 },
     proceduralByGroup: {
       bangs: {
         ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs,
@@ -315,6 +350,7 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       shadowRootColor: "#110d1c",
       highlightPreset: "angel-ring",
       highlightPosition: 0.28,
+      highlightIntensity: 0.46,
       baseTexturePreset: "anime-silky",
     },
   },
@@ -358,6 +394,7 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       }
       return { ...g, visible: false };
     }),
+    sculptingCage: { ...DEFAULT_SCULPTING_CAGE, length: 0.85, curveInward: 0.26 },
     proceduralByGroup: {
       bangs: {
         ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs,
@@ -394,7 +431,7 @@ export const BUILTIN_HAIR_PRESETS: HairShapePreset[] = [
       highlightColor: "#fef3c7",
       shadowRootColor: "#785324",
       highlightPreset: "soft-band",
-      highlightIntensity: 0.64,
+      highlightIntensity: 0.42,
       baseTexturePreset: "soft-watercolor",
     },
   },
@@ -410,6 +447,12 @@ export function applyHairPresetToState(
     showScalpCap: preset.showScalpCap,
     activeGroup: "bangs",
     guides: cloneGuides(preset.guides),
+    sculptingCage: preset.sculptingCage
+      ? { ...DEFAULT_SCULPTING_CAGE, ...preset.sculptingCage }
+      : { ...DEFAULT_SCULPTING_CAGE },
+    excludedProceduralIds: Array.isArray(preset.excludedProceduralIds)
+      ? [...preset.excludedProceduralIds]
+      : [],
     proceduralByGroup: cloneProcedural(preset.proceduralByGroup),
     editableStrands: cloneStrands(preset.editableStrands),
     calibration: { ...preset.calibration },
@@ -460,6 +503,8 @@ export function createUserPresetFromState(
     createdAt: Date.now(),
     showScalpCap: hairState.showScalpCap,
     guides: cloneGuides(hairState.guides),
+    sculptingCage: { ...hairState.sculptingCage },
+    excludedProceduralIds: [...hairState.excludedProceduralIds],
     proceduralByGroup: cloneProcedural(hairState.proceduralByGroup),
     editableStrands: cloneStrands(hairState.editableStrands),
     calibration: { ...hairState.calibration },
@@ -507,6 +552,12 @@ export function parseHairPresetJson(rawJson: string): HairShapePreset {
     createdAt: typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
     showScalpCap: typeof parsed.showScalpCap === "boolean" ? parsed.showScalpCap : true,
     guides: cloneGuides(parsed.guides),
+    sculptingCage: parsed.sculptingCage
+      ? { ...DEFAULT_SCULPTING_CAGE, ...parsed.sculptingCage }
+      : { ...DEFAULT_SCULPTING_CAGE },
+    excludedProceduralIds: Array.isArray(parsed.excludedProceduralIds)
+      ? [...parsed.excludedProceduralIds]
+      : [],
     proceduralByGroup: parsed.proceduralByGroup
       ? cloneProcedural(parsed.proceduralByGroup)
       : cloneProcedural(DEFAULT_PROCEDURAL_HAIR_PARAMS),

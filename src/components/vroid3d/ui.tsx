@@ -22,15 +22,18 @@ import {
   Pencil,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Scissors,
   Sliders,
   Smile,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   User,
   Wand2,
+  X,
 } from "lucide-react";
 import {
   BUILTIN_MODELS,
@@ -83,20 +86,31 @@ import {
 import { VroidViewportController, type ViewportInteractionMode } from "@/lib/vroid3d/viewport";
 import {
   buildGuideVisualGroup,
+  buildSculptingCageGroup,
   computeHeadScalpFrame,
   createFittedScalpCapGeometry,
+  DEFAULT_SCULPTING_CAGE,
+  getParameterizedGuideSpinePoints,
   HAIR_GROUP_COLORS,
   projectPointOutsideScalp,
+  solveGuideControlPointForTarget,
   syncHairGroupToHead,
+  updateSculptingCageGroupGeometry,
   type HairGroupId,
+  type HairGuideConfig,
   type HeadScalpFrame,
+  type SculptingCageConfig,
+  type SculptingCageParam,
 } from "@/lib/vroid3d/hairGuides";
 import {
   buildStrandGeometry,
   convertProceduralToEditableStrands,
   generateProceduralStrandsForGuide,
+  insertStrandControlPoint,
   refineDrawnStrokeToStrand,
-  type HairCrossSection,
+  removeStrandControlPoint,
+  smoothStrandPoints,
+  updateStrandGeometryPositions,
   type HairStrandData,
 } from "@/lib/vroid3d/hairSplineEngine";
 import { HairMaterialController } from "@/lib/vroid3d/hairMaterials";
@@ -108,6 +122,7 @@ import {
 import {
   applyHairPresetToState,
   BUILTIN_HAIR_PRESETS,
+  cloneHairProjectState,
   createUserPresetFromState,
   deleteSavedHairPreset,
   exportHairPresetJson,
@@ -118,7 +133,13 @@ import {
   type HairProjectState,
   type HairShapePreset,
 } from "@/lib/vroid3d/hairPresets";
-import { HairLeftSidebar, HairRightSidebar, type HairLeftTab } from "./hairUi";
+import {
+  HairLeftSidebar,
+  HairRightSidebar,
+  type DrawBrushConfig,
+  type HairLeftTab,
+  type HairRightTab,
+} from "./hairUi";
 
 export interface Character3DStudioProps {
   elementCount?: number;
@@ -279,24 +300,32 @@ export function Character3DStudio({
   const [project, setProject] = useState<CharacterProjectState>(() =>
     createDefaultProjectState(DEFAULT_SHONEN_MODEL),
   );
-  const [workspaceMode, setWorkspaceMode] = useState<"body-face" | "hair">("body-face");
+  const [workspaceMode, setWorkspaceMode] = useState<"body" | "face" | "hair">("face");
   const [customModels, setCustomModels] = useState<CustomBaseModel[]>(() => loadBaseModels());
   const [leftTab, setLeftTab] = useState<LeftTab>("decals");
-  const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("strands");
+  const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("groups");
+  const [hairRightTab, setHairRightTab] = useState<HairRightTab>("shape");
   const [interactionMode, setInteractionMode] = useState<ViewportInteractionMode>("orbit");
   const [selectedDecalId, setSelectedDecalId] = useState<string>("decal-eyes");
   const [selectedStrandId, setSelectedStrandId] = useState<string | null>(null);
+  const [clickedProcStrand, setClickedProcStrand] = useState<{
+    id: string;
+    group: HairGroupId;
+    name: string;
+    strand: HairStrandData;
+  } | null>(null);
+  const [autoConvertOnClick, setAutoConvertOnClick] = useState<boolean>(false);
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
   const [userHairPresets, setUserHairPresets] = useState<HairShapePreset[]>(() =>
     loadSavedHairPresets(),
   );
-  const [drawBrush, setDrawBrush] = useState<{
-    width: number;
-    thickness: number;
-    mirrorX: boolean;
-    crossSection: HairCrossSection;
-  }>({
+  const [drawBrush, setDrawBrush] = useState<DrawBrushConfig>({
     width: 0.16,
     thickness: 0.075,
+    taper: 0.88,
     mirrorX: true,
     crossSection: "diamond",
   });
@@ -329,21 +358,44 @@ export function Character3DStudio({
   const scalpCapMeshRef = useRef<THREE.Mesh | null>(null);
   const hairStrandsGroupRef = useRef<THREE.Group | null>(null);
   const hairGuidesGroupRef = useRef<THREE.Group | null>(null);
+  const hairCageGroupRef = useRef<THREE.Group | null>(null);
   const strandHandlesGroupRef = useRef<THREE.Group | null>(null);
-  const drawPreviewLineRef = useRef<THREE.Line | null>(null);
+  const hairUndoStackRef = useRef<HairProjectState[]>([]);
+  const hairRedoStackRef = useRef<HairProjectState[]>([]);
+
   const dragSessionRef = useRef<
+    | { kind: "click-select" }
     | { kind: "draw"; points: THREE.Vector3[] }
     | {
         kind: "guide-handle";
         guideId: string;
         pointIndex: number;
         plane: THREE.Plane;
+        preDragHair: HairProjectState;
+        workingGuide: HairGuideConfig;
+        guideMeshes: THREE.Mesh[];
+        handleObjs: THREE.Mesh[];
+        centerLine: THREE.Line | null;
       }
     | {
         kind: "strand-handle";
         strandId: string;
         pointIndex: number;
+        mirrorSign: 1 | -1;
         plane: THREE.Plane;
+        preDragHair: HairProjectState;
+        strandTemplate: HairStrandData;
+        workingPoints: THREE.Vector3[];
+        strandMeshes: THREE.Mesh[];
+        handleObjs: THREE.Mesh[];
+        splineLines: THREE.Line[];
+      }
+    | {
+        kind: "cage-handle";
+        cageParam: SculptingCageParam;
+        plane: THREE.Plane;
+        preDragHair: HairProjectState;
+        workingCage: SculptingCageConfig;
       }
     | null
   >(null);
@@ -359,12 +411,36 @@ export function Character3DStudio({
 
   const projectRef = useRef<CharacterProjectState>(project);
   projectRef.current = project;
-  const workspaceModeRef = useRef<"body-face" | "hair">(workspaceMode);
+  const workspaceModeRef = useRef<"body" | "face" | "hair">(workspaceMode);
   workspaceModeRef.current = workspaceMode;
+  const interactionModeRef = useRef<ViewportInteractionMode>(interactionMode);
+  interactionModeRef.current = interactionMode;
   const selectedStrandIdRef = useRef<string | null>(selectedStrandId);
   selectedStrandIdRef.current = selectedStrandId;
-  const drawBrushRef = useRef(drawBrush);
+  const drawBrushRef = useRef<DrawBrushConfig>(drawBrush);
   drawBrushRef.current = drawBrush;
+  const autoConvertOnClickRef = useRef<boolean>(autoConvertOnClick);
+  autoConvertOnClickRef.current = autoConvertOnClick;
+  const popOutProcRef = useRef<((strand: HairStrandData) => void) | null>(null);
+
+  const syncHistoryCounts = useCallback(() => {
+    setHistoryCounts({
+      undo: hairUndoStackRef.current.length,
+      redo: hairRedoStackRef.current.length,
+    });
+  }, []);
+
+  const pushHairUndoSnapshot = useCallback(
+    (snapshot: HairProjectState) => {
+      hairUndoStackRef.current.push(cloneHairProjectState(snapshot));
+      if (hairUndoStackRef.current.length > 40) {
+        hairUndoStackRef.current.shift();
+      }
+      hairRedoStackRef.current = [];
+      syncHistoryCounts();
+    },
+    [syncHistoryCounts],
+  );
 
   const redrawUvPreviews = useCallback(() => {
     const handle = inspectedRef.current;
@@ -426,6 +502,8 @@ export function Character3DStudio({
     strandsGroup.name = "hairStrands";
     const guidesGroup = new THREE.Group();
     guidesGroup.name = "hairGuidesRoot";
+    const cageGroup = new THREE.Group();
+    cageGroup.name = "sculptingCageRoot";
     const handlesGroup = new THREE.Group();
     handlesGroup.name = "strandHandlesRoot";
 
@@ -436,14 +514,55 @@ export function Character3DStudio({
     });
     const drawLine = new THREE.Line(drawGeo, drawMat);
     drawLine.visible = false;
+    drawLine.frustumCulled = false;
     drawLine.renderOrder = 40;
 
-    vp.hairGroup.add(strandsGroup, guidesGroup, handlesGroup, drawLine);
+    const hoverGeo = new THREE.BufferGeometry();
+    const hoverMat = new THREE.LineBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    const hoverLine = new THREE.Line(hoverGeo, hoverMat);
+    hoverLine.visible = false;
+    hoverLine.frustumCulled = false;
+    hoverLine.renderOrder = 39;
+
+    const drawPreviewMat = new THREE.MeshStandardMaterial({
+      color: 0x67e8f9,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 0.98,
+      transparent: true,
+      opacity: 0.9,
+      roughness: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const drawPreviewMesh = new THREE.Mesh(new THREE.BufferGeometry(), drawPreviewMat);
+    drawPreviewMesh.visible = false;
+    drawPreviewMesh.frustumCulled = false;
+    drawPreviewMesh.renderOrder = 37;
+
+    const drawPreviewMirrorMesh = new THREE.Mesh(new THREE.BufferGeometry(), drawPreviewMat);
+    drawPreviewMirrorMesh.visible = false;
+    drawPreviewMirrorMesh.frustumCulled = false;
+    drawPreviewMirrorMesh.renderOrder = 37;
+
+    vp.hairGroup.add(
+      strandsGroup,
+      guidesGroup,
+      cageGroup,
+      handlesGroup,
+      hoverLine,
+      drawPreviewMesh,
+      drawPreviewMirrorMesh,
+      drawLine,
+    );
 
     hairStrandsGroupRef.current = strandsGroup;
     hairGuidesGroupRef.current = guidesGroup;
+    hairCageGroupRef.current = cageGroup;
     strandHandlesGroupRef.current = handlesGroup;
-    drawPreviewLineRef.current = drawLine;
     viewportCtrlRef.current = vp;
     compositorRef.current = comp;
     hairMatCtrlRef.current = hairMat;
@@ -453,6 +572,34 @@ export function Character3DStudio({
     const raycaster = new THREE.Raycaster();
     const worldPt = new THREE.Vector3();
     const localPt = new THREE.Vector3();
+    const dragPlaneTmp = new THREE.Plane();
+    const camDirTmp = new THREE.Vector3();
+    let hoveredHandle: THREE.Mesh | null = null;
+
+    const clearHoveredHandle = () => {
+      if (!hoveredHandle) return;
+      const vis = hoveredHandle.userData?.visualMesh as THREE.Mesh | undefined;
+      const baseColor = hoveredHandle.userData?.baseColor as number | undefined;
+      if (vis) {
+        vis.scale.setScalar(1);
+        const m = vis.material as THREE.MeshBasicMaterial;
+        if (typeof baseColor === "number") m.color.setHex(baseColor);
+      }
+      hoveredHandle = null;
+    };
+
+    const setHoveredHandle = (handle: THREE.Mesh | null) => {
+      if (hoveredHandle === handle) return;
+      clearHoveredHandle();
+      hoveredHandle = handle;
+      if (handle) {
+        const vis = handle.userData?.visualMesh as THREE.Mesh | undefined;
+        if (vis) {
+          vis.scale.setScalar(1.38);
+          (vis.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
+        }
+      }
+    };
 
     const disposeObjectTree = (obj: THREE.Object3D) => {
       obj.traverse((o) => {
@@ -461,7 +608,8 @@ export function Character3DStudio({
         if (
           m.material &&
           m.material !== hairMat.strandMaterial &&
-          m.material !== hairMat.scalpCapMaterial
+          m.material !== hairMat.scalpCapMaterial &&
+          m.material !== drawPreviewMat
         ) {
           if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
           else m.material.dispose();
@@ -474,119 +622,393 @@ export function Character3DStudio({
       if (!frame) return null;
       raycaster.setFromCamera(ndc, vp.camera);
 
-      // Priority 1: Visible/active Guide Cage surfaces for the active hair group
-      const activeGroup = projectRef.current.hair.activeGroup;
-      const guideTargets: THREE.Object3D[] = [];
-      guidesGroup.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh && o.userData?.kind === "guide-surface") {
-          guideTargets.push(o);
+      const curHair = projectRef.current.hair;
+
+      // Priority 1: Ahoge air plane above crown so spiky extensions can soar freely off the head
+      if (curHair.activeGroup === "ahoge") {
+        vp.camera.getWorldDirection(camDirTmp);
+        const crownWorld = vp.hairGroup.localToWorld(
+          new THREE.Vector3(0, frame.ellipsoid[1] * 1.04, 0),
+        );
+        dragPlaneTmp.setFromNormalAndCoplanarPoint(camDirTmp, crownWorld);
+        if (raycaster.ray.intersectPlane(dragPlaneTmp, worldPt)) {
+          const lp = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+          if (lp.y > frame.ellipsoid[1] * 0.55) {
+            return lp;
+          }
         }
-      });
-      const prioritized = guideTargets.filter((o) => {
-        const g = projectRef.current.hair.guides.find((gd) => gd.id === o.userData?.guideId);
-        return g?.group === activeGroup;
-      });
-      const hitsGuide = raycaster.intersectObjects(
-        prioritized.length > 0 ? prioritized : guideTargets,
-        false,
-      );
-      if (hitsGuide[0]) {
-        worldPt.copy(hitsGuide[0].point);
-        return vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
       }
 
-      // Priority 2: Character mesh head fallback or mathematical scalp sphere around head
+      // Priority 2: 360-degree FrontSide Sculpting Guide Cage hit proxy (works from every orbit angle!)
+      const cageTargets: THREE.Object3D[] = [];
+      cageGroup.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && o.userData?.kind === "sculpting-cage-hit") {
+          cageTargets.push(o);
+        }
+      });
+      if (cageTargets.length > 0) {
+        const hitsCage = raycaster.intersectObjects(cageTargets, false);
+        if (hitsCage[0]) {
+          worldPt.copy(hitsCage[0].point);
+          return vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+        }
+      }
+
+      // Priority 3: Character head mesh fallback
       const primMesh = inspectedRef.current?.primaryMesh;
       if (primMesh) {
         const meshHits = raycaster.intersectObject(primMesh, false);
         if (meshHits[0]) {
           worldPt.copy(meshHits[0].point);
           const lp = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
-          projectPointOutsideScalp(lp, frame.ellipsoid, 0.06, lp);
+          projectPointOutsideScalp(lp, frame.ellipsoid, 0.08, lp);
           return lp;
         }
       }
 
-      // Priority 3: Mathematical sphere at hairGroup origin with radius 1.15 * unitRadius
+      // Priority 4: Mathematical sphere at hairGroup origin
       const worldCenter = new THREE.Vector3();
       vp.hairGroup.getWorldPosition(worldCenter);
       const sphere = new THREE.Sphere(worldCenter, frame.unitRadius * 1.18);
       if (raycaster.ray.intersectSphere(sphere, worldPt)) {
         const lp = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
-        projectPointOutsideScalp(lp, frame.ellipsoid, 0.06, lp);
+        projectPointOutsideScalp(lp, frame.ellipsoid, 0.08, lp);
         return lp;
       }
       return null;
     };
 
-    vp.setPointerHandlers({
-      onPointerDown: (ndc) => {
-        const mode =
-          workspaceModeRef.current === "hair" ? vp.renderer.domElement.style.cursor : "grab";
-        raycaster.setFromCamera(ndc, vp.camera);
-
-        if (mode === "pointer") {
-          // Check Strand Handles & Guide Handles in Edit Points mode
-          const handleObjs: THREE.Object3D[] = [];
-          handlesGroup.traverse((o) => {
-            if ((o as THREE.Mesh).isMesh) handleObjs.push(o);
-          });
-          guidesGroup.traverse((o) => {
-            if ((o as THREE.Mesh).isMesh && o.userData?.kind === "guide-handle") {
-              handleObjs.push(o);
-            }
-          });
-          const hits = raycaster.intersectObjects(handleObjs, false);
-          if (hits[0]) {
-            const hit = hits[0];
-            const camDir = new THREE.Vector3();
-            vp.camera.getWorldDirection(camDir);
-            const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
-            const ud = hit.object.userData;
-            if (ud?.kind === "guide-handle") {
-              dragSessionRef.current = {
-                kind: "guide-handle",
-                guideId: ud.guideId as string,
-                pointIndex: ud.pointIndex as number,
-                plane,
-              };
-              return true;
-            }
-            if (ud?.kind === "strand-handle") {
-              dragSessionRef.current = {
-                kind: "strand-handle",
-                strandId: ud.strandId as string,
-                pointIndex: ud.pointIndex as number,
-                plane,
-              };
-              return true;
-            }
+    const collectHandleColliders = (mode: ViewportInteractionMode): THREE.Object3D[] => {
+      const handleObjs: THREE.Object3D[] = [];
+      if (mode === "select-edit" || mode === "draw-brush") {
+        handlesGroup.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh && o.userData?.kind === "strand-handle") {
+            handleObjs.push(o);
           }
-          return false;
+        });
+      }
+      if (mode === "select-edit" || mode === "guide-sculpt") {
+        guidesGroup.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh && o.userData?.kind === "guide-handle") {
+            handleObjs.push(o);
+          }
+        });
+      }
+      if (mode === "guide-sculpt") {
+        cageGroup.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh && o.userData?.kind === "cage-handle") {
+            handleObjs.push(o);
+          }
+        });
+      }
+      return handleObjs;
+    };
+
+    const updateLiveDrawPreview = (rawPts: THREE.Vector3[]) => {
+      if (rawPts.length < 2) {
+        drawPreviewMesh.visible = false;
+        drawPreviewMirrorMesh.visible = false;
+        return;
+      }
+      const brush = drawBrushRef.current;
+      const previewTemplate: HairStrandData = {
+        id: "__draw-preview__",
+        name: "Preview",
+        group: projectRef.current.hair.activeGroup,
+        source: "drawn",
+        visible: true,
+        mirrorX: false,
+        crossSection: brush.crossSection,
+        width: brush.width,
+        thickness: brush.thickness,
+        taper: brush.taper,
+        twistDeg: 6,
+        points: [],
+      };
+      drawPreviewMesh.geometry.dispose();
+      drawPreviewMesh.geometry = buildStrandGeometry(previewTemplate, 1, rawPts, 14);
+      drawPreviewMesh.visible = true;
+
+      if (brush.mirrorX) {
+        drawPreviewMirrorMesh.geometry.dispose();
+        drawPreviewMirrorMesh.geometry = buildStrandGeometry(previewTemplate, -1, rawPts, 14);
+        drawPreviewMirrorMesh.visible = true;
+      } else {
+        drawPreviewMirrorMesh.visible = false;
+      }
+    };
+
+    vp.setPointerHandlers({
+      onPointerHover: (ndc) => {
+        if (workspaceModeRef.current !== "hair") {
+          clearHoveredHandle();
+          hoverLine.visible = false;
+          return;
+        }
+        const mode = interactionModeRef.current;
+        if (mode === "orbit") {
+          clearHoveredHandle();
+          hoverLine.visible = false;
+          vp.setCursor("grab");
+          return;
         }
 
-        if (mode === "crosshair") {
+        raycaster.setFromCamera(ndc, vp.camera);
+
+        // 1. Hovering a 3D control handle takes top priority
+        const handleHits = raycaster.intersectObjects(collectHandleColliders(mode), false);
+        if (handleHits[0]) {
+          setHoveredHandle(handleHits[0].object as THREE.Mesh);
+          hoverLine.visible = false;
+          vp.setCursor("grab");
+          return;
+        }
+        clearHoveredHandle();
+
+        // 2. Hovering any hair strand in Select/Edit mode highlights its spline curve!
+        if (mode === "select-edit") {
+          const strandObjs: THREE.Object3D[] = [];
+          strandsGroup.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh && o.userData?.kind === "hair-strand") {
+              strandObjs.push(o);
+            }
+          });
+          const strandHits = raycaster.intersectObjects(strandObjs, false);
+          const hitMesh = strandHits[0]?.object as THREE.Mesh | undefined;
+          const st = hitMesh?.userData?.strand as HairStrandData | undefined;
+          const mirrorSign = (hitMesh?.userData?.mirrorSign as 1 | -1 | undefined) ?? 1;
+          if (st && st.points.length >= 2) {
+            const pts = st.points.map(
+              (p) => new THREE.Vector3(mirrorSign < 0 ? -p[0] : p[0], p[1], p[2]),
+            );
+            const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+            hoverLine.geometry.dispose();
+            hoverLine.geometry = new THREE.BufferGeometry().setFromPoints(curve.getPoints(20));
+            hoverMat.color.setHex(st.source === "drawn" ? 0x22d3ee : 0xfacc15);
+            hoverLine.visible = true;
+            vp.setCursor("pointer");
+            return;
+          }
+        }
+
+        hoverLine.visible = false;
+        vp.setCursor(mode === "draw-brush" ? "crosshair" : "default");
+      },
+
+      onPointerDown: (ndc) => {
+        if (workspaceModeRef.current !== "hair") return false;
+        const mode = interactionModeRef.current;
+        if (mode === "orbit") return false;
+
+        raycaster.setFromCamera(ndc, vp.camera);
+
+        // 1. Check clickable 3D control handles first (works across select-edit, guide-sculpt, and draw-brush!)
+        const handleHits = raycaster.intersectObjects(collectHandleColliders(mode), false);
+        if (handleHits[0]) {
+          const hit = handleHits[0];
+          const camDir = new THREE.Vector3();
+          vp.camera.getWorldDirection(camDir);
+          const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
+          const ud = hit.object.userData;
+          const preDragHair = cloneHairProjectState(projectRef.current.hair);
+
+          if (ud?.kind === "strand-handle") {
+            const strandId = ud.strandId as string;
+            const pointIndex = ud.pointIndex as number;
+            const mirrorSign = (ud.mirrorSign as 1 | -1 | undefined) ?? 1;
+            const strand = projectRef.current.hair.editableStrands.find((s) => s.id === strandId);
+            if (!strand) return false;
+
+            const strandMeshes: THREE.Mesh[] = [];
+            strandsGroup.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (m.isMesh && m.userData?.strandId === strandId) strandMeshes.push(m);
+            });
+            const handleObjs: THREE.Mesh[] = [];
+            const splineLines: THREE.Line[] = [];
+            handlesGroup.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (
+                m.isMesh &&
+                m.userData?.kind === "strand-handle" &&
+                m.userData?.strandId === strandId
+              ) {
+                handleObjs.push(m);
+              }
+              if (
+                (o as THREE.Line).isLine &&
+                o.userData?.kind === "strand-spline-line" &&
+                o.userData?.strandId === strandId
+              ) {
+                splineLines.push(o as THREE.Line);
+              }
+            });
+
+            hoverLine.visible = false;
+            dragSessionRef.current = {
+              kind: "strand-handle",
+              strandId,
+              pointIndex,
+              mirrorSign,
+              plane,
+              preDragHair,
+              strandTemplate: strand,
+              workingPoints: strand.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])),
+              strandMeshes,
+              handleObjs,
+              splineLines,
+            };
+            vp.setCursor("grabbing");
+            return true;
+          }
+
+          if (ud?.kind === "guide-handle") {
+            const guideId = ud.guideId as string;
+            const pointIndex = ud.pointIndex as number;
+            const guide = projectRef.current.hair.guides.find((g) => g.id === guideId);
+            if (!guide) return false;
+
+            const workingGuide: HairGuideConfig = {
+              ...guide,
+              controlPoints: guide.controlPoints.map((cp) => ({
+                id: cp.id,
+                pos: [...cp.pos] as [number, number, number],
+              })),
+            };
+            const guideMeshes: THREE.Mesh[] = [];
+            strandsGroup.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (
+                m.isMesh &&
+                m.userData?.source === "procedural" &&
+                m.userData?.group === guide.group
+              ) {
+                guideMeshes.push(m);
+              }
+            });
+            const handleObjs: THREE.Mesh[] = [];
+            let centerLine: THREE.Line | null = null;
+            guidesGroup.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (
+                m.isMesh &&
+                m.userData?.kind === "guide-handle" &&
+                m.userData?.guideId === guideId
+              ) {
+                handleObjs.push(m);
+              }
+              if (
+                (o as THREE.Line).isLine &&
+                o.userData?.kind === "guide-center-line" &&
+                o.userData?.guideId === guideId
+              ) {
+                centerLine = o as THREE.Line;
+              }
+            });
+
+            hoverLine.visible = false;
+            dragSessionRef.current = {
+              kind: "guide-handle",
+              guideId,
+              pointIndex,
+              plane,
+              preDragHair,
+              workingGuide,
+              guideMeshes,
+              handleObjs,
+              centerLine,
+            };
+            vp.setCursor("grabbing");
+            return true;
+          }
+
+          if (ud?.kind === "cage-handle") {
+            hoverLine.visible = false;
+            dragSessionRef.current = {
+              kind: "cage-handle",
+              cageParam: ud.cageParam as SculptingCageParam,
+              plane,
+              preDragHair,
+              workingCage: { ...projectRef.current.hair.sculptingCage },
+            };
+            vp.setCursor("grabbing");
+            return true;
+          }
+        }
+
+        // 2. Freehand 3D Brush stroke creation
+        if (mode === "draw-brush") {
           const pt = raycastDrawPointLocal(ndc);
           if (!pt) return false;
+          hoverLine.visible = false;
           dragSessionRef.current = { kind: "draw", points: [pt] };
-          drawLine.geometry.setFromPoints([pt, pt.clone().addScalar(0.001)]);
+          drawLine.geometry.dispose();
+          drawLine.geometry = new THREE.BufferGeometry().setFromPoints([
+            pt,
+            pt.clone().addScalar(0.002),
+          ]);
           drawLine.visible = true;
           return true;
         }
+
+        // 3. Direct 3D clicking on ANY hair strand (Select & Edit!)
+        if (mode === "select-edit") {
+          const strandObjs: THREE.Object3D[] = [];
+          strandsGroup.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh && o.userData?.kind === "hair-strand") {
+              strandObjs.push(o);
+            }
+          });
+          const strandHits = raycaster.intersectObjects(strandObjs, false);
+          const hitMesh = strandHits[0]?.object as THREE.Mesh | undefined;
+          const st = hitMesh?.userData?.strand as HairStrandData | undefined;
+          if (st) {
+            hoverLine.visible = false;
+            setHairRightTab("shape");
+            if (st.source === "drawn") {
+              setSelectedStrandId(st.id);
+              setClickedProcStrand(null);
+              setProject((prev) =>
+                prev.hair.activeGroup === st.group
+                  ? prev
+                  : { ...prev, hair: { ...prev.hair, activeGroup: st.group } },
+              );
+            } else if (autoConvertOnClickRef.current && popOutProcRef.current) {
+              popOutProcRef.current(st);
+            } else {
+              setSelectedStrandId(null);
+              setClickedProcStrand({
+                id: st.id,
+                group: st.group,
+                name: st.name,
+                strand: st,
+              });
+              setProject((prev) => ({
+                ...prev,
+                hair: { ...prev.hair, activeGroup: st.group },
+              }));
+            }
+            dragSessionRef.current = { kind: "click-select" };
+            return true;
+          }
+        }
+
         return false;
       },
 
       onPointerMove: (ndc) => {
         const session = dragSessionRef.current;
-        if (!session) return;
+        if (!session || session.kind === "click-select") return;
 
         if (session.kind === "draw") {
           const pt = raycastDrawPointLocal(ndc);
           if (!pt) return;
           const last = session.points[session.points.length - 1];
-          if (!last || pt.distanceTo(last) > 0.03) {
+          if (!last || pt.distanceTo(last) > 0.028) {
             session.points.push(pt);
-            drawLine.geometry.setFromPoints(session.points);
+            drawLine.geometry.dispose();
+            drawLine.geometry = new THREE.BufferGeometry().setFromPoints(session.points);
+            updateLiveDrawPreview(session.points);
           }
           return;
         }
@@ -595,63 +1017,129 @@ export function Character3DStudio({
         if (!raycaster.ray.intersectPlane(session.plane, worldPt)) return;
         const nextLocal = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
         const frame = scalpFrameRef.current;
-        if (frame && projectRef.current.hair.activeGroup !== "ahoge") {
-          projectPointOutsideScalp(nextLocal, frame.ellipsoid, 0.03, nextLocal);
+        if (!frame) return;
+
+        // Pure in-place 60fps geometry + handle updates (ZERO React state rebuild mid-drag!)
+        if (session.kind === "strand-handle") {
+          if (session.mirrorSign < 0) nextLocal.x = -nextLocal.x;
+          if (session.strandTemplate.group !== "ahoge") {
+            projectPointOutsideScalp(nextLocal, frame.ellipsoid, 0.03, nextLocal);
+          }
+          const wp = session.workingPoints[session.pointIndex];
+          if (!wp) return;
+          wp.copy(nextLocal);
+
+          for (const h of session.handleObjs) {
+            if (h.userData?.pointIndex === session.pointIndex) {
+              const side = (h.userData?.mirrorSign as 1 | -1 | undefined) ?? 1;
+              h.position.set(side < 0 ? -wp.x : wp.x, wp.y, wp.z);
+            }
+          }
+          for (const sl of session.splineLines) {
+            const side = (sl.userData?.mirrorSign as 1 | -1 | undefined) ?? 1;
+            const curve = new THREE.CatmullRomCurve3(
+              session.workingPoints.map((p) => new THREE.Vector3(side < 0 ? -p.x : p.x, p.y, p.z)),
+              false,
+              "centripetal",
+            );
+            sl.geometry.dispose();
+            sl.geometry = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24));
+          }
+          for (const m of session.strandMeshes) {
+            const side = (m.userData?.mirrorSign as 1 | -1 | undefined) ?? 1;
+            updateStrandGeometryPositions(
+              m.geometry,
+              session.strandTemplate,
+              session.workingPoints,
+              side,
+              16,
+            );
+          }
+          hairPhysicsRef.current.updateChainRestPoints(session.strandId, session.workingPoints);
+          return;
         }
 
         if (session.kind === "guide-handle") {
-          setProject((prev) => ({
-            ...prev,
-            hair: {
-              ...prev.hair,
-              guides: prev.hair.guides.map((g) => {
-                if (g.id !== session.guideId) return g;
-                const nextPts = g.controlPoints.map((cp, idx) =>
-                  idx === session.pointIndex
-                    ? {
-                        ...cp,
-                        pos: [
-                          Number(nextLocal.x.toFixed(4)),
-                          Number(nextLocal.y.toFixed(4)),
-                          Number(nextLocal.z.toFixed(4)),
-                        ] as [number, number, number],
-                      }
-                    : cp,
-                );
-                return { ...g, controlPoints: nextPts };
-              }),
-            },
-          }));
-        } else if (session.kind === "strand-handle") {
-          setProject((prev) => ({
-            ...prev,
-            hair: {
-              ...prev.hair,
-              editableStrands: prev.hair.editableStrands.map((st) => {
-                if (st.id !== session.strandId) return st;
-                const nextPts = st.points.map((p, idx) =>
-                  idx === session.pointIndex
-                    ? ([
-                        Number(nextLocal.x.toFixed(4)),
-                        Number(nextLocal.y.toFixed(4)),
-                        Number(nextLocal.z.toFixed(4)),
-                      ] as [number, number, number])
-                    : p,
-                );
-                return { ...st, points: nextPts };
-              }),
-            },
-          }));
+          const solved = solveGuideControlPointForTarget(
+            session.workingGuide,
+            session.pointIndex,
+            nextLocal,
+            frame.ellipsoid,
+          );
+          session.workingGuide.controlPoints[session.pointIndex] = {
+            ...session.workingGuide.controlPoints[session.pointIndex]!,
+            pos: solved,
+          };
+
+          const spinePts = getParameterizedGuideSpinePoints(session.workingGuide, frame.ellipsoid);
+          for (const h of session.handleObjs) {
+            const idx = h.userData?.pointIndex as number;
+            const sp = spinePts[idx];
+            if (sp) h.position.copy(sp);
+          }
+          if (session.centerLine) {
+            const curve = new THREE.CatmullRomCurve3(spinePts, false, "centripetal");
+            session.centerLine.geometry.dispose();
+            session.centerLine.geometry = new THREE.BufferGeometry().setFromPoints(
+              curve.getPoints(16),
+            );
+          }
+
+          const excludedSet = new Set(projectRef.current.hair.excludedProceduralIds);
+          const procParams = projectRef.current.hair.proceduralByGroup[session.workingGuide.group];
+          const regen = generateProceduralStrandsForGuide(
+            session.workingGuide,
+            procParams,
+            frame.ellipsoid,
+            excludedSet,
+          );
+          const byId = new Map(regen.map((s) => [s.id, s]));
+          for (const m of session.guideMeshes) {
+            const sData = byId.get(m.userData?.strandId as string);
+            if (!sData) continue;
+            const side = (m.userData?.mirrorSign as 1 | -1 | undefined) ?? 1;
+            const vecs = sData.points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+            updateStrandGeometryPositions(m.geometry, sData, vecs, side, 16);
+          }
+          return;
+        }
+
+        if (session.kind === "cage-handle") {
+          const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+          const [rx, ry, rz] = frame.ellipsoid;
+          const c = session.workingCage;
+          if (session.cageParam === "crown") {
+            c.heightOffset = Number(
+              clamp(nextLocal.y - ry * (1 + c.radialOffset), -0.3, 0.3).toFixed(3),
+            );
+          } else if (session.cageParam === "front") {
+            c.radialOffset = Number(clamp(nextLocal.z / rz - 1, 0.04, 0.42).toFixed(3));
+          } else if (session.cageParam === "back") {
+            c.radialOffset = Number(clamp(-nextLocal.z / rz - 1, 0.04, 0.42).toFixed(3));
+          } else if (session.cageParam === "left") {
+            c.radialOffset = Number(clamp(nextLocal.x / rx - 1, 0.04, 0.42).toFixed(3));
+          } else if (session.cageParam === "right") {
+            c.radialOffset = Number(clamp(-nextLocal.x / rx - 1, 0.04, 0.42).toFixed(3));
+          } else if (session.cageParam === "hem") {
+            c.length = Number(clamp((-nextLocal.y / ry - 0.32) / 1.08, 0.4, 2.0).toFixed(3));
+            const radNorm = Math.hypot(nextLocal.x / rx, nextLocal.z / rz);
+            c.flare = Number(clamp((radNorm - 1 - c.radialOffset) * 1.4, -0.25, 0.45).toFixed(3));
+          }
+          updateSculptingCageGroupGeometry(cageGroup, c, frame.ellipsoid);
         }
       },
 
       onPointerUp: () => {
         const session = dragSessionRef.current;
         dragSessionRef.current = null;
-        if (!session) return;
+        const mode = interactionModeRef.current;
+        vp.setCursor(mode === "draw-brush" ? "crosshair" : mode === "orbit" ? "grab" : "default");
+        if (!session || session.kind === "click-select") return;
 
         if (session.kind === "draw") {
           drawLine.visible = false;
+          drawPreviewMesh.visible = false;
+          drawPreviewMirrorMesh.visible = false;
           const frame = scalpFrameRef.current;
           if (!frame || session.points.length < 2) return;
           const curHair = projectRef.current.hair;
@@ -665,11 +1153,13 @@ export function Character3DStudio({
               mirrorX: brush.mirrorX,
               width: brush.width,
               thickness: brush.thickness,
+              taper: brush.taper,
               crossSection: brush.crossSection,
               radialOffset: guide?.radialOffset ?? 0.06,
             },
           );
           if (newStrand) {
+            pushHairUndoSnapshot(curHair);
             setProject((prev) => ({
               ...prev,
               hair: {
@@ -678,7 +1168,61 @@ export function Character3DStudio({
               },
             }));
             setSelectedStrandId(newStrand.id);
+            setClickedProcStrand(null);
+            setHairRightTab("shape");
           }
+          return;
+        }
+
+        if (session.kind === "strand-handle") {
+          pushHairUndoSnapshot(session.preDragHair);
+          const committedPts = session.workingPoints.map(
+            (p) =>
+              [Number(p.x.toFixed(4)), Number(p.y.toFixed(4)), Number(p.z.toFixed(4))] as [
+                number,
+                number,
+                number,
+              ],
+          );
+          setProject((prev) => ({
+            ...prev,
+            hair: {
+              ...prev.hair,
+              editableStrands: prev.hair.editableStrands.map((st) =>
+                st.id === session.strandId ? { ...st, points: committedPts } : st,
+              ),
+            },
+          }));
+          return;
+        }
+
+        if (session.kind === "guide-handle") {
+          pushHairUndoSnapshot(session.preDragHair);
+          const committedControlPoints = session.workingGuide.controlPoints.map((cp) => ({
+            id: cp.id,
+            pos: [...cp.pos] as [number, number, number],
+          }));
+          setProject((prev) => ({
+            ...prev,
+            hair: {
+              ...prev.hair,
+              guides: prev.hair.guides.map((g) =>
+                g.id === session.guideId ? { ...g, controlPoints: committedControlPoints } : g,
+              ),
+            },
+          }));
+          return;
+        }
+
+        if (session.kind === "cage-handle") {
+          pushHairUndoSnapshot(session.preDragHair);
+          setProject((prev) => ({
+            ...prev,
+            hair: {
+              ...prev.hair,
+              sculptingCage: { ...session.workingCage },
+            },
+          }));
         }
       },
     });
@@ -706,8 +1250,8 @@ export function Character3DStudio({
       // Sync hairGroup to head bone live world transform
       syncHairGroupToHead(vp.hairGroup, frame, st.faceMorphs.headWidth);
 
-      // Step real-time Verlet spring/wind physics when not editing drag handles
-      if (!dragSessionRef.current) {
+      // Step real-time Verlet spring/wind physics, pinning any actively edited strand!
+      if (!dragSessionRef.current || dragSessionRef.current.kind === "click-select") {
         hairPhysicsRef.current.step(
           dt,
           elapsedSec,
@@ -715,6 +1259,7 @@ export function Character3DStudio({
           vp.hairGroup.position,
           vp.hairGroup.quaternion,
           frame.ellipsoid,
+          workspaceModeRef.current === "hair" ? selectedStrandIdRef.current : null,
         );
       }
     });
@@ -733,6 +1278,11 @@ export function Character3DStudio({
       hairMat.dispose();
       drawGeo.dispose();
       drawMat.dispose();
+      hoverGeo.dispose();
+      hoverMat.dispose();
+      drawPreviewMesh.geometry.dispose();
+      drawPreviewMirrorMesh.geometry.dispose();
+      drawPreviewMat.dispose();
       vp.dispose();
       compositorRef.current = null;
       hairMatCtrlRef.current = null;
@@ -741,7 +1291,7 @@ export function Character3DStudio({
       rigCtrlRef.current = null;
       scalpFrameRef.current = null;
     };
-  }, [recompositeTexture]);
+  }, [recompositeTexture, pushHairUndoSnapshot]);
 
   // 2. Load & inspect the active 3D model whenever modelSource changes
   useEffect(() => {
@@ -901,14 +1451,15 @@ export function Character3DStudio({
     vp.setInteractionMode(workspaceMode === "hair" ? interactionMode : "orbit");
   }, [workspaceMode, interactionMode]);
 
-  // 10. Phase 2: Rebuild 3D Hair Strands, Scalp Cap, Guide Wireframes, & Edit Handles
+  // 10. Phase 2: Rebuild 3D Hair Strands, Scalp Cap, 360 Guide Cage, Guides, & Handles
   useEffect(() => {
     const strandsGroup = hairStrandsGroupRef.current;
     const guidesGroup = hairGuidesGroupRef.current;
+    const cageGroup = hairCageGroupRef.current;
     const handlesGroup = strandHandlesGroupRef.current;
     const hairMat = hairMatCtrlRef.current;
     const frame = scalpFrameRef.current;
-    if (!strandsGroup || !guidesGroup || !handlesGroup || !hairMat || !frame) return;
+    if (!strandsGroup || !guidesGroup || !cageGroup || !handlesGroup || !hairMat || !frame) return;
 
     const clearGroup = (g: THREE.Group) => {
       while (g.children.length > 0) {
@@ -931,18 +1482,26 @@ export function Character3DStudio({
 
     clearGroup(strandsGroup);
     clearGroup(guidesGroup);
+    clearGroup(cageGroup);
     clearGroup(handlesGroup);
 
     if (scalpCapMeshRef.current) {
       scalpCapMeshRef.current.visible = project.hair.showScalpCap;
     }
 
+    const excludedSet = new Set(project.hair.excludedProceduralIds);
+
     // Collect Procedural Strands + Editable/Drawn Strands across visible guides
     const allStrands: HairStrandData[] = [];
     for (const guide of project.hair.guides) {
       if (!guide.visible) continue;
       const procParams = project.hair.proceduralByGroup[guide.group];
-      const generated = generateProceduralStrandsForGuide(guide, procParams, frame.ellipsoid);
+      const generated = generateProceduralStrandsForGuide(
+        guide,
+        procParams,
+        frame.ellipsoid,
+        excludedSet,
+      );
       allStrands.push(...generated);
     }
     for (const custom of project.hair.editableStrands) {
@@ -960,8 +1519,11 @@ export function Character3DStudio({
         mesh.userData = {
           kind: "hair-strand",
           strandId: strand.id,
+          source: strand.source,
           group: strand.group,
+          name: strand.name,
           mirrorSign: side,
+          strand,
         };
         strandsGroup.add(mesh);
         physicsTargets.push({ mesh, strand, mirrorSign: side });
@@ -970,44 +1532,131 @@ export function Character3DStudio({
 
     hairPhysicsRef.current.syncChains(physicsTargets);
 
-    // Build Guide Visuals + Guide Cage Surfaces (for Draw Stroke projection & Edit Points)
+    const inHairMode = workspaceMode === "hair";
+    const showVisualCage =
+      inHairMode &&
+      (interactionMode === "draw-brush" ||
+        interactionMode === "guide-sculpt" ||
+        project.hair.showGuides);
+    const showCageHandles = inHairMode && interactionMode === "guide-sculpt";
+
+    // Build 360-degree Sculpting Guide Cage (always has invisible FrontSide hit proxy for drawing)
+    const builtCage = buildSculptingCageGroup(
+      project.hair.sculptingCage,
+      frame.ellipsoid,
+      showVisualCage,
+      showCageHandles,
+    );
+    cageGroup.add(builtCage);
+
+    // Build Guide Visuals & Guide Control Handles
     const activeGuide =
       project.hair.guides.find((g) => g.group === project.hair.activeGroup) ??
       project.hair.guides[0] ??
       null;
-    const isEditMode = workspaceMode === "hair" && interactionMode === "edit-hair";
-    const showVisualGuides = workspaceMode === "hair" && project.hair.showGuides;
+    const showGuideHandles =
+      inHairMode && (interactionMode === "guide-sculpt" || clickedProcStrand !== null);
+    const showVisualGuides = inHairMode && project.hair.showGuides;
 
     const visualGuides = buildGuideVisualGroup(
       project.hair.guides,
       activeGuide?.id ?? null,
       frame.ellipsoid,
       showVisualGuides,
-      isEditMode,
+      showGuideHandles,
     );
     guidesGroup.add(visualGuides);
 
-    // Build Draggable Control Handles for the selected editable strand in Edit Points mode
-    if (isEditMode && selectedStrandId) {
+    // Highlight selected editable strand with glowing spline + generous double-layered control handles
+    if (inHairMode && selectedStrandId) {
       const sel = project.hair.editableStrands.find((s) => s.id === selectedStrandId);
       if (sel) {
-        const hGeo = new THREE.SphereGeometry(0.052, 10, 8);
-        const color = new THREE.Color(HAIR_GROUP_COLORS[sel.group]);
-        sel.points.forEach((pt, pointIndex) => {
-          const hMat = new THREE.MeshBasicMaterial({
-            color: pointIndex === 0 ? 0xffffff : color,
-            depthTest: false,
+        const sides: (1 | -1)[] = sel.mirrorX ? [1, -1] : [1];
+        const colorHex = new THREE.Color(HAIR_GROUP_COLORS[sel.group]).getHex();
+        const visGeo = new THREE.SphereGeometry(0.044, 14, 12);
+        const hitGeo = new THREE.SphereGeometry(0.118, 10, 8);
+
+        for (const side of sides) {
+          if (sel.points.length >= 2) {
+            const vecs = sel.points.map(
+              (p) => new THREE.Vector3(side < 0 ? -p[0] : p[0], p[1], p[2]),
+            );
+            const curve = new THREE.CatmullRomCurve3(vecs, false, "centripetal");
+            const splineGeo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24));
+            const splineMat = new THREE.LineBasicMaterial({
+              color: 0x22d3ee,
+              transparent: true,
+              opacity: side === 1 ? 0.95 : 0.55,
+              depthTest: false,
+            });
+            const splineLine = new THREE.Line(splineGeo, splineMat);
+            splineLine.frustumCulled = false;
+            splineLine.renderOrder = 31;
+            splineLine.userData = {
+              kind: "strand-spline-line",
+              strandId: sel.id,
+              mirrorSign: side,
+            };
+            handlesGroup.add(splineLine);
+          }
+
+          sel.points.forEach((pt, pointIndex) => {
+            const isRoot = pointIndex === 0;
+            const isTip = pointIndex === sel.points.length - 1;
+            const baseColorNum = isRoot ? 0xffffff : isTip ? 0xfbbf24 : colorHex;
+
+            const hitMat = new THREE.MeshBasicMaterial({
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+              depthTest: false,
+            });
+            const collider = new THREE.Mesh(hitGeo, hitMat);
+            collider.position.set(side < 0 ? -pt[0] : pt[0], pt[1], pt[2]);
+            collider.frustumCulled = false;
+            collider.renderOrder = 35;
+
+            const visMat = new THREE.MeshBasicMaterial({
+              color: baseColorNum,
+              depthTest: false,
+            });
+            const visSphere = new THREE.Mesh(visGeo, visMat);
+            visSphere.frustumCulled = false;
+            visSphere.renderOrder = 36;
+            visSphere.userData = { kind: "handle-visual" };
+            collider.add(visSphere);
+
+            collider.userData = {
+              kind: "strand-handle",
+              strandId: sel.id,
+              pointIndex,
+              mirrorSign: side,
+              visualMesh: visSphere,
+              baseColor: baseColorNum,
+            };
+            handlesGroup.add(collider);
           });
-          const sphere = new THREE.Mesh(hGeo, hMat);
-          sphere.position.set(pt[0], pt[1], pt[2]);
-          sphere.renderOrder = 35;
-          sphere.userData = {
-            kind: "strand-handle",
-            strandId: sel.id,
-            pointIndex,
-          };
-          handlesGroup.add(sphere);
+        }
+      }
+    } else if (inHairMode && clickedProcStrand && clickedProcStrand.strand.points.length >= 2) {
+      // Highlight the clicked procedural lock clearly with a glowing amber spline
+      const sides: (1 | -1)[] = clickedProcStrand.strand.mirrorX ? [1, -1] : [1];
+      for (const side of sides) {
+        const vecs = clickedProcStrand.strand.points.map(
+          (p) => new THREE.Vector3(side < 0 ? -p[0] : p[0], p[1], p[2]),
+        );
+        const curve = new THREE.CatmullRomCurve3(vecs, false, "centripetal");
+        const hiGeo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24));
+        const hiMat = new THREE.LineBasicMaterial({
+          color: 0xfacc15,
+          transparent: true,
+          opacity: 0.96,
+          depthTest: false,
         });
+        const hiLine = new THREE.Line(hiGeo, hiMat);
+        hiLine.frustumCulled = false;
+        hiLine.renderOrder = 34;
+        handlesGroup.add(hiLine);
       }
     }
 
@@ -1015,6 +1664,8 @@ export function Character3DStudio({
     vpSetWireframeOnHair(strandsGroup, showWireframe);
   }, [
     project.hair.guides,
+    project.hair.sculptingCage,
+    project.hair.excludedProceduralIds,
     project.hair.proceduralByGroup,
     project.hair.editableStrands,
     project.hair.showGuides,
@@ -1023,6 +1674,7 @@ export function Character3DStudio({
     workspaceMode,
     interactionMode,
     selectedStrandId,
+    clickedProcStrand,
     showWireframe,
     modelVersion,
   ]);
@@ -1322,9 +1974,92 @@ export function Character3DStudio({
     [userHairPresets],
   );
 
-  const handleUpdateHair = useCallback((updater: (prev: HairProjectState) => HairProjectState) => {
-    setProject((prev) => ({ ...prev, hair: updater(prev.hair) }));
-  }, []);
+  const handleUpdateHair = useCallback(
+    (updater: (prev: HairProjectState) => HairProjectState, recordUndo = false) => {
+      setProject((prev) => {
+        if (recordUndo) {
+          pushHairUndoSnapshot(prev.hair);
+        }
+        return { ...prev, hair: updater(prev.hair) };
+      });
+    },
+    [pushHairUndoSnapshot],
+  );
+
+  const handleUndoHair = useCallback(() => {
+    const prevSnapshot = hairUndoStackRef.current.pop();
+    if (!prevSnapshot) return;
+    setProject((prev) => {
+      hairRedoStackRef.current.push(cloneHairProjectState(prev.hair));
+      return { ...prev, hair: cloneHairProjectState(prevSnapshot) };
+    });
+    setClickedProcStrand(null);
+    syncHistoryCounts();
+  }, [syncHistoryCounts]);
+
+  const handleRedoHair = useCallback(() => {
+    const redoSnapshot = hairRedoStackRef.current.pop();
+    if (!redoSnapshot) return;
+    setProject((prev) => {
+      hairUndoStackRef.current.push(cloneHairProjectState(prev.hair));
+      return { ...prev, hair: cloneHairProjectState(redoSnapshot) };
+    });
+    setClickedProcStrand(null);
+    syncHistoryCounts();
+  }, [syncHistoryCounts]);
+
+  // Ctrl+Z / Ctrl+Y Undo/Redo hotkeys in Hair Editor
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (workspaceModeRef.current !== "hair") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndoHair();
+      } else if (key === "y" || (key === "z" && e.shiftKey)) {
+        e.preventDefault();
+        handleRedoHair();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndoHair, handleRedoHair]);
+
+  const handlePopOutProceduralStrand = useCallback(
+    (procStrand: HairStrandData) => {
+      const converted = convertProceduralToEditableStrands([procStrand], Date.now())[0];
+      if (!converted) return;
+      handleUpdateHair(
+        (prev) => ({
+          ...prev,
+          activeGroup: procStrand.group,
+          excludedProceduralIds: prev.excludedProceduralIds.includes(procStrand.id)
+            ? prev.excludedProceduralIds
+            : [...prev.excludedProceduralIds, procStrand.id],
+          editableStrands: [...prev.editableStrands, converted],
+        }),
+        true,
+      );
+      setClickedProcStrand(null);
+      setSelectedStrandId(converted.id);
+      setInteractionMode("select-edit");
+      setHairRightTab("shape");
+    },
+    [handleUpdateHair],
+  );
+  popOutProcRef.current = handlePopOutProceduralStrand;
 
   const handleConvertProceduralToEditable = (group: HairGroupId) => {
     const frame = scalpFrameRef.current;
@@ -1332,20 +2067,45 @@ export function Character3DStudio({
     const guide = project.hair.guides.find((g) => g.group === group);
     if (!guide) return;
     const procParams = project.hair.proceduralByGroup[group];
-    const generated = generateProceduralStrandsForGuide(guide, procParams, frame.ellipsoid);
+    const excludedSet = new Set(project.hair.excludedProceduralIds);
+    const generated = generateProceduralStrandsForGuide(
+      guide,
+      procParams,
+      frame.ellipsoid,
+      excludedSet,
+    );
     const converted = convertProceduralToEditableStrands(generated);
-    setProject((prev) => ({
-      ...prev,
-      hair: {
-        ...prev.hair,
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
         proceduralByGroup: {
-          ...prev.hair.proceduralByGroup,
-          [group]: { ...prev.hair.proceduralByGroup[group], strandCount: 0 },
+          ...prev.proceduralByGroup,
+          [group]: { ...prev.proceduralByGroup[group], strandCount: 0 },
         },
-        editableStrands: [...prev.hair.editableStrands, ...converted],
-      },
-    }));
+        excludedProceduralIds: prev.excludedProceduralIds.filter(
+          (id) => !id.startsWith(`proc-${guide.id}-`),
+        ),
+        editableStrands: [...prev.editableStrands, ...converted],
+      }),
+      true,
+    );
+    setClickedProcStrand(null);
     if (converted[0]) setSelectedStrandId(converted[0].id);
+    setInteractionMode("select-edit");
+  };
+
+  const handleRestoreExcludedGroup = (group: HairGroupId) => {
+    const guide = project.hair.guides.find((g) => g.group === group);
+    if (!guide) return;
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
+        excludedProceduralIds: prev.excludedProceduralIds.filter(
+          (id) => !id.startsWith(`proc-${guide.id}-`),
+        ),
+      }),
+      true,
+    );
   };
 
   const handleDuplicateStrand = (id: string) => {
@@ -1358,40 +2118,75 @@ export function Character3DStudio({
       name: `${src.name} Copy`,
       points: src.points.map((p) => [p[0] + 0.05, p[1], p[2]]),
     };
-    setProject((prev) => ({
-      ...prev,
-      hair: { ...prev.hair, editableStrands: [...prev.hair.editableStrands, copy] },
-    }));
+    handleUpdateHair(
+      (prev) => ({ ...prev, editableStrands: [...prev.editableStrands, copy] }),
+      true,
+    );
     setSelectedStrandId(copyId);
   };
 
   const handleDeleteStrand = (id: string) => {
-    setProject((prev) => ({
-      ...prev,
-      hair: {
-        ...prev.hair,
-        editableStrands: prev.hair.editableStrands.filter((s) => s.id !== id),
-      },
-    }));
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
+        editableStrands: prev.editableStrands.filter((s) => s.id !== id),
+      }),
+      true,
+    );
     if (selectedStrandId === id) setSelectedStrandId(null);
   };
 
-  const handleUndoLastDrawn = () => {
-    setProject((prev) => ({
-      ...prev,
-      hair: {
-        ...prev.hair,
-        editableStrands: prev.hair.editableStrands.slice(0, -1),
-      },
-    }));
+  const handleAddControlPoint = (strandId: string) => {
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
+        editableStrands: prev.editableStrands.map((st) =>
+          st.id === strandId ? insertStrandControlPoint(st) : st,
+        ),
+      }),
+      true,
+    );
+  };
+
+  const handleRemoveControlPoint = (strandId: string) => {
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
+        editableStrands: prev.editableStrands.map((st) =>
+          st.id === strandId ? removeStrandControlPoint(st) : st,
+        ),
+      }),
+      true,
+    );
+  };
+
+  const handleSmoothStrand = (strandId: string) => {
+    const frame = scalpFrameRef.current;
+    if (!frame) return;
+    handleUpdateHair(
+      (prev) => ({
+        ...prev,
+        editableStrands: prev.editableStrands.map((st) =>
+          st.id === strandId ? smoothStrandPoints(st, frame.ellipsoid, 0.48) : st,
+        ),
+      }),
+      true,
+    );
+  };
+
+  const handleClearEditableStrands = () => {
+    handleUpdateHair((prev) => ({ ...prev, editableStrands: [] }), true);
+    setSelectedStrandId(null);
+  };
+
+  const handleResetSculptingCage = () => {
+    handleUpdateHair((prev) => ({ ...prev, sculptingCage: { ...DEFAULT_SCULPTING_CAGE } }), true);
   };
 
   const handleApplyHairPreset = (preset: HairShapePreset) => {
     setSelectedStrandId(null);
-    setProject((prev) => ({
-      ...prev,
-      hair: applyHairPresetToState(preset, prev.hair.physics),
-    }));
+    setClickedProcStrand(null);
+    handleUpdateHair(() => applyHairPresetToState(preset, projectRef.current.hair.physics), true);
   };
 
   const handleSaveUserHairPreset = (name: string) => {
@@ -1399,10 +2194,7 @@ export function Character3DStudio({
     const next = [entry, ...userHairPresets];
     setUserHairPresets(next);
     saveHairPresets(next);
-    setProject((prev) => ({
-      ...prev,
-      hair: { ...prev.hair, activePresetId: entry.id },
-    }));
+    handleUpdateHair((prev) => ({ ...prev, activePresetId: entry.id }));
   };
 
   const handleRenameUserHairPreset = (id: string, newName: string) => {
@@ -1436,8 +2228,31 @@ export function Character3DStudio({
     handleApplyHairPreset(parsed);
   };
 
+  const selectedEditableStrand = useMemo(
+    () => project.hair.editableStrands.find((s) => s.id === selectedStrandId) ?? null,
+    [project.hair.editableStrands, selectedStrandId],
+  );
+
   const skinHex = rgbToHex(project.skinColor.r, project.skinColor.g, project.skinColor.b);
   const visualLayersTopDown = useMemo(() => [...project.layers].reverse(), [project.layers]);
+
+  const switchSectionMode = (nextMode: "body" | "face" | "hair") => {
+    setWorkspaceMode(nextMode);
+    setClickedProcStrand(null);
+    if (nextMode === "body") {
+      setInteractionMode("orbit");
+      setLeftTab("inspector");
+      handleCameraPreset("full-body");
+    } else if (nextMode === "face") {
+      setInteractionMode("orbit");
+      if (leftTab === "inspector") setLeftTab("decals");
+      handleCameraPreset("head-face");
+    } else {
+      setInteractionMode("select-edit");
+      setHairRightTab("shape");
+      handleCameraPreset("head-hair");
+    }
+  };
 
   return (
     <div
@@ -1528,48 +2343,6 @@ export function Character3DStudio({
           <span className="rounded-xs bg-cyan-500 px-2 py-0.5 text-slate-950">3D Studio</span>
         </div>
 
-        {/* Workspace Switcher: Body & Face vs Hair Studio */}
-        <div
-          className="flex items-center rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[11px] font-semibold shrink-0"
-          role="group"
-          aria-label="3D Studio Workspace"
-        >
-          <button
-            type="button"
-            data-testid="workspace-mode-body"
-            onClick={() => {
-              setWorkspaceMode("body-face");
-              setInteractionMode("orbit");
-            }}
-            className={`inline-flex items-center gap-1 rounded-xs px-2.5 py-0.5 transition-colors ${
-              workspaceMode === "body-face"
-                ? "bg-slate-200 text-slate-950"
-                : "text-slate-400 hover:text-white"
-            }`}
-          >
-            <User className="h-3 w-3" />
-            Body & Face
-          </button>
-          <button
-            type="button"
-            data-testid="workspace-mode-hair"
-            onClick={() => {
-              setWorkspaceMode("hair");
-              if (project.cameraPreset === "full-body") {
-                handleCameraPreset("head-hair");
-              }
-            }}
-            className={`inline-flex items-center gap-1 rounded-xs px-2.5 py-0.5 transition-colors ${
-              workspaceMode === "hair"
-                ? "bg-indigo-500 text-white"
-                : "text-slate-400 hover:text-white"
-            }`}
-          >
-            <Scissors className="h-3 w-3" />
-            Hair Studio
-          </button>
-        </div>
-
         {/* Model Selector + Upload + Reset */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
           <select
@@ -1618,25 +2391,110 @@ export function Character3DStudio({
         </div>
       </header>
 
+      {/* Primary 3D Studio Section Bar (VRoid-style clear separation: Body | Face & Skin | Hair Editor) */}
+      <div
+        role="tablist"
+        aria-label="3D Studio Sections"
+        className="flex items-center justify-between gap-2 border-b border-slate-800 bg-[#0e121c] px-3 py-1.5 shrink-0"
+      >
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "body"}
+            data-testid="workspace-mode-body"
+            onClick={() => switchSectionMode("body")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+              workspaceMode === "body"
+                ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200 shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white hover:border-slate-700"
+            }`}
+          >
+            <User className="h-3.5 w-3.5" />
+            Body
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "face"}
+            data-testid="workspace-mode-face"
+            onClick={() => switchSectionMode("face")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+              workspaceMode === "face"
+                ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200 shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white hover:border-slate-700"
+            }`}
+          >
+            <Smile className="h-3.5 w-3.5" />
+            Face & Skin
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "hair"}
+            data-testid="workspace-mode-hair"
+            onClick={() => switchSectionMode("hair")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+              workspaceMode === "hair"
+                ? "border-indigo-400 bg-indigo-500 text-white shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-300 hover:text-white hover:border-indigo-400/50"
+            }`}
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            Hair Editor
+            <span className="rounded bg-black/25 px-1.5 py-0.2 text-[9px] font-mono">
+              {project.hair.editableStrands.length > 0
+                ? `${project.hair.editableStrands.length} custom`
+                : "VRoid 3D"}
+            </span>
+          </button>
+        </div>
+
+        <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-400">
+          {workspaceMode === "hair" ? (
+            <span>
+              Click any lock to edit its 3D spline · Switch to{" "}
+              <span className="text-cyan-300 font-semibold">Freehand Brush</span> to draw new
+              strands
+            </span>
+          ) : workspaceMode === "body" ? (
+            <span>Adjust Mixamo body proportions & inspect bone/mesh diagnostics</span>
+          ) : (
+            <span>Customize expression decals, layers, face morphs, skin tone & UVs</span>
+          )}
+        </div>
+      </div>
+
       {/* Main 3-Pane Studio Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* ================= LEFT SIDEBAR: Body/Face OR Hair Studio ================= */}
+        {/* ================= LEFT SIDEBAR: Hair Outliner OR Body/Face Inspector ================= */}
         {workspaceMode === "hair" ? (
           <HairLeftSidebar
             hair={project.hair}
             leftTab={hairLeftTab}
             onChangeLeftTab={setHairLeftTab}
             selectedStrandId={selectedStrandId}
-            onSelectStrand={setSelectedStrandId}
+            onSelectStrand={(id) => {
+              setSelectedStrandId(id);
+              setClickedProcStrand(null);
+              if (id) {
+                setInteractionMode("select-edit");
+                setHairRightTab("shape");
+              }
+            }}
             interactionMode={interactionMode}
-            onChangeInteractionMode={setInteractionMode}
-            drawBrush={drawBrush}
-            onChangeDrawBrush={(patch) => setDrawBrush((b) => ({ ...b, ...patch }))}
+            onChangeInteractionMode={(m) => {
+              setInteractionMode(m);
+              if (m === "draw-brush" || m === "guide-sculpt") {
+                setHairRightTab("shape");
+              }
+            }}
             onUpdateHair={handleUpdateHair}
             onConvertProceduralToEditable={handleConvertProceduralToEditable}
+            onRestoreExcludedGroup={handleRestoreExcludedGroup}
             onDuplicateStrand={handleDuplicateStrand}
             onDeleteStrand={handleDeleteStrand}
-            onUndoLastDrawn={handleUndoLastDrawn}
+            onClearEditableStrands={handleClearEditableStrands}
             allPresets={allHairPresets}
             onApplyPreset={handleApplyHairPreset}
             onSaveUserPreset={handleSaveUserHairPreset}
@@ -2301,10 +3159,10 @@ export function Character3DStudio({
           {/* Interactive Three.js Canvas Mount */}
           <div ref={viewportHostRef} className="h-full w-full" data-testid="vroid3d-viewport" />
 
-          {/* Unified Top Viewport Bar (Camera Presets + Hair Tools + Diagnostics + 2D UV Preview) */}
-          <div className="absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-1.5 pointer-events-none">
-            <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-              <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
+          {/* Unified Top Viewport Bar: Row 1 Camera + Diag, Row 2 Hair Tools */}
+          <div className="absolute top-2.5 left-3 right-3 flex flex-col gap-1.5 pointer-events-none">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg pointer-events-auto">
                 <button
                   type="button"
                   data-testid="cam-preset-full-body"
@@ -2346,62 +3204,208 @@ export function Character3DStudio({
                 </button>
               </div>
 
-              {workspaceMode === "hair" && (
+              <div className="flex items-center gap-1.5 pointer-events-auto">
                 <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
                   <button
                     type="button"
+                    onClick={() => setShowWireframe((w) => !w)}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      showWireframe
+                        ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/50"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <Grid2x2 className="h-3.5 w-3.5" />
+                    Wire
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSkeleton((s) => !s)}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      showSkeleton
+                        ? "bg-emerald-500/30 text-emerald-200 border border-emerald-400/50"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <Bone className="h-3.5 w-3.5" />
+                    Rig
+                  </button>
+                </div>
+
+                {workspaceMode !== "hair" && (
+                  <button
+                    type="button"
+                    data-testid="toggle-uv-preview-btn"
+                    onClick={() => setShowUvOverlay((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold backdrop-blur shadow-lg transition-colors ${
+                      showUvOverlay
+                        ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
+                        : "border-slate-700/80 bg-[#0f131e]/90 text-slate-200 hover:border-cyan-400/60"
+                    }`}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    2D UV & Decal Canvas
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {workspaceMode === "hair" && (
+              <div className="flex items-center">
+                <div
+                  data-testid="hair-viewport-toolbar"
+                  className="pointer-events-auto flex flex-wrap items-center rounded-lg border border-indigo-400/40 bg-[#0f131e]/95 backdrop-blur p-1 gap-1 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    data-testid="hair-mode-select"
+                    title="Select hair strands & drag 3D control points"
+                    onClick={() => setInteractionMode("select-edit")}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "select-edit"
+                        ? "bg-emerald-500 text-slate-950"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Move className="h-3.5 w-3.5" />
+                    Select / Edit
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hair-mode-draw"
+                    title="Freehand 3D Brush over 360° Guide Cage"
+                    onClick={() => {
+                      setInteractionMode("draw-brush");
+                      setHairRightTab("shape");
+                      setClickedProcStrand(null);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "draw-brush"
+                        ? "bg-cyan-500 text-slate-950"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Freehand Brush
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hair-mode-guide"
+                    title="Sculpt 360° Guide Cage & Group Splines"
+                    onClick={() => {
+                      setInteractionMode("guide-sculpt");
+                      setHairRightTab("shape");
+                      setSelectedStrandId(null);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "guide-sculpt"
+                        ? "bg-indigo-500 text-white"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Sculpt Guide
+                  </button>
+                  <button
+                    type="button"
                     data-testid="hair-mode-orbit"
+                    title="Orbit camera freely"
                     onClick={() => setInteractionMode("orbit")}
                     className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
                       interactionMode === "orbit"
                         ? "bg-slate-200 text-slate-950"
-                        : "text-slate-400 hover:text-white"
+                        : "text-slate-300 hover:text-white"
                     }`}
                   >
                     <MousePointer2 className="h-3.5 w-3.5" />
                     Orbit
                   </button>
+
+                  <span className="h-4 w-px bg-slate-700/80 mx-0.5" />
+
                   <button
                     type="button"
-                    data-testid="hair-mode-draw"
-                    title="Draw Hair Stroke"
-                    onClick={() => setInteractionMode("draw-hair")}
+                    data-testid="hair-mirror-toggle"
+                    title="Toggle Mirror X Symmetry"
+                    onClick={() => {
+                      const nextMirror = !drawBrush.mirrorX;
+                      setDrawBrush((b) => ({ ...b, mirrorX: nextMirror }));
+                      if (selectedEditableStrand) {
+                        handleUpdateHair(
+                          (prev) => ({
+                            ...prev,
+                            editableStrands: prev.editableStrands.map((st) =>
+                              st.id === selectedEditableStrand.id
+                                ? { ...st, mirrorX: nextMirror }
+                                : st,
+                            ),
+                          }),
+                          true,
+                        );
+                      }
+                    }}
                     className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                      interactionMode === "draw-hair"
-                        ? "bg-cyan-500 text-slate-950"
+                      (selectedEditableStrand ? selectedEditableStrand.mirrorX : drawBrush.mirrorX)
+                        ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/50"
                         : "text-slate-400 hover:text-white"
                     }`}
                   >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Draw
+                    <FlipHorizontal2 className="h-3.5 w-3.5" />
+                    Mirror X
                   </button>
+
                   <button
                     type="button"
-                    data-testid="hair-mode-edit"
-                    title="Edit Guide & Strand Points"
-                    onClick={() => setInteractionMode("edit-hair")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                      interactionMode === "edit-hair"
-                        ? "bg-emerald-500 text-slate-950"
+                    data-testid="hair-auto-convert-toggle"
+                    title="Automatically pop out procedural locks to editable splines on click"
+                    onClick={() => setAutoConvertOnClick((v) => !v)}
+                    className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      autoConvertOnClick
+                        ? "bg-amber-500/30 text-amber-200 border border-amber-400/50"
                         : "text-slate-400 hover:text-white"
                     }`}
                   >
-                    <Move className="h-3.5 w-3.5" />
-                    Edit
+                    Auto-Convert
                   </button>
+
                   <button
                     type="button"
+                    data-testid="toggle-hair-guides-btn"
                     onClick={() =>
                       handleUpdateHair((prev) => ({ ...prev, showGuides: !prev.showGuides }))
                     }
                     className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
                       project.hair.showGuides
-                        ? "bg-amber-500/25 text-amber-200 border border-amber-400/50"
+                        ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50"
                         : "text-slate-400 hover:text-white"
                     }`}
                   >
                     Guides
                   </button>
+
+                  <span className="h-4 w-px bg-slate-700/80 mx-0.5" />
+
+                  <button
+                    type="button"
+                    data-testid="hair-undo-btn"
+                    disabled={historyCounts.undo === 0}
+                    onClick={handleUndoHair}
+                    title={`Undo (Ctrl+Z) · ${historyCounts.undo}`}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hair-redo-btn"
+                    disabled={historyCounts.redo === 0}
+                    onClick={handleRedoHair}
+                    title={`Redo (Ctrl+Y) · ${historyCounts.redo}`}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white disabled:opacity-30"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2425,52 +3429,8 @@ export function Character3DStudio({
                     Phys
                   </button>
                 </div>
-              )}
-
-              <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
-                <button
-                  type="button"
-                  onClick={() => setShowWireframe((w) => !w)}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                    showWireframe
-                      ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/50"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <Grid2x2 className="h-3.5 w-3.5" />
-                  Wire
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSkeleton((s) => !s)}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                    showSkeleton
-                      ? "bg-emerald-500/30 text-emerald-200 border border-emerald-400/50"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <Bone className="h-3.5 w-3.5" />
-                  Rig
-                </button>
               </div>
-            </div>
-
-            {/* Top-Right Toggleable 2D UV & Decal Canvas Preview Trigger */}
-            <div className="pointer-events-auto shrink-0">
-              <button
-                type="button"
-                data-testid="toggle-uv-preview-btn"
-                onClick={() => setShowUvOverlay((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold backdrop-blur shadow-lg transition-colors ${
-                  showUvOverlay
-                    ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
-                    : "border-slate-700/80 bg-[#0f131e]/90 text-slate-200 hover:border-cyan-400/60"
-                }`}
-              >
-                <Crosshair className="h-3.5 w-3.5" />
-                2D UV & Decal Canvas
-              </button>
-            </div>
+            )}
           </div>
 
           {/* Floating Interactive 2D UV & Decal Canvas Preview Panel */}
@@ -2534,16 +3494,118 @@ export function Character3DStudio({
             </div>
           )}
 
-          {/* Bottom-Left Status Pill */}
-          <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-lg border border-slate-800/90 bg-[#0f131e]/85 backdrop-blur px-2.5 py-1 text-[10px] font-mono text-slate-400 pointer-events-none">
-            <span className="text-slate-200 font-semibold">{project.modelSource.name}</span>
-            <span>·</span>
-            <span>2048² CanvasTexture</span>
-            <span>·</span>
-            <span className="text-cyan-300">
-              {project.uvCalibration.uvMode === "face-atlas" ? "Face Atlas" : "Original UVs"}
-            </span>
-          </div>
+          {/* Floating Bottom-Center VRoid Hair Context Action Pill */}
+          {workspaceMode === "hair" && (
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 flex justify-center px-3 max-w-[92%]">
+              {clickedProcStrand ? (
+                <div
+                  data-testid="clicked-proc-action-pill"
+                  className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/60 bg-[#101522]/95 backdrop-blur px-3 py-1.5 text-xs shadow-2xl"
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: HAIR_GROUP_COLORS[clickedProcStrand.group] }}
+                  />
+                  <span className="font-semibold text-amber-200 truncate max-w-[140px]">
+                    {clickedProcStrand.name}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="edit-clicked-lock-freehand-btn"
+                    onClick={() => handlePopOutProceduralStrand(clickedProcStrand.strand)}
+                    className="inline-flex items-center gap-1 rounded-md bg-cyan-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-cyan-400 transition-colors"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    Edit This Lock Freehand
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleConvertProceduralToEditable(clickedProcStrand.group)}
+                    className="rounded-md border border-indigo-400/50 bg-indigo-500/20 px-2 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/30"
+                  >
+                    Convert Group
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClickedProcStrand(null)}
+                    aria-label="Dismiss selection"
+                    className="text-slate-400 hover:text-white p-0.5"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : selectedEditableStrand ? (
+                <div
+                  data-testid="selected-strand-action-pill"
+                  className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-cyan-400/60 bg-[#101522]/95 backdrop-blur px-3 py-1.5 text-xs shadow-2xl"
+                >
+                  <span className="font-semibold text-cyan-200 truncate max-w-[140px]">
+                    {selectedEditableStrand.name}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="strand-add-point-btn"
+                    onClick={() => handleAddControlPoint(selectedEditableStrand.id)}
+                    className="rounded bg-slate-800 px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-slate-700"
+                  >
+                    + Point
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="strand-remove-point-btn"
+                    disabled={selectedEditableStrand.points.length <= 3}
+                    onClick={() => handleRemoveControlPoint(selectedEditableStrand.id)}
+                    className="rounded bg-slate-800 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-slate-700 disabled:opacity-35"
+                  >
+                    - Point
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="strand-smooth-btn"
+                    onClick={() => handleSmoothStrand(selectedEditableStrand.id)}
+                    className="rounded bg-slate-800 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-slate-700"
+                  >
+                    Smooth
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDuplicateStrand(selectedEditableStrand.id)}
+                    className="rounded bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteStrand(selectedEditableStrand.id)}
+                    className="rounded bg-rose-500/20 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-full border border-slate-700/80 bg-[#0f131e]/85 backdrop-blur px-3 py-1 text-[11px] text-slate-300 shadow-lg">
+                  {interactionMode === "draw-brush"
+                    ? "Drag on the cyan 360° Guide Cage to draw live 3D hair locks · Alt+drag or Right-drag to orbit"
+                    : interactionMode === "guide-sculpt"
+                      ? "Drag any glowing 3D Guide or Cage sphere to sculpt group silhouette"
+                      : "Click any hair lock in 3D to select & sculpt · Drag empty space to orbit"}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bottom-Left Status Pill (shown in Body & Face modes so Hair Action Pill stays clean) */}
+          {workspaceMode !== "hair" && (
+            <div className="absolute bottom-3 left-3 hidden xl:flex items-center gap-2 rounded-lg border border-slate-800/90 bg-[#0f131e]/85 backdrop-blur px-2.5 py-1 text-[10px] font-mono text-slate-400 pointer-events-none">
+              <span className="text-slate-200 font-semibold">{project.modelSource.name}</span>
+              <span>·</span>
+              <span>2048² CanvasTexture</span>
+              <span>·</span>
+              <span className="text-cyan-300">
+                {project.uvCalibration.uvMode === "face-atlas" ? "Face Atlas" : "Original UVs"}
+              </span>
+            </div>
+          )}
 
           {/* Loading & Error Banners */}
           {loadingStatus && (
@@ -2560,376 +3622,397 @@ export function Character3DStudio({
           )}
         </main>
 
-        {/* ================= RIGHT SIDEBAR: Body/Face OR Hair Calibration + Physics ================= */}
+        {/* ================= RIGHT SIDEBAR: Body OR Face & Skin OR Hair Inspector ================= */}
         {workspaceMode === "hair" ? (
           <HairRightSidebar
             hair={project.hair}
+            rightTab={hairRightTab}
+            onChangeRightTab={setHairRightTab}
+            interactionMode={interactionMode}
+            selectedStrandId={selectedStrandId}
+            drawBrush={drawBrush}
+            onChangeDrawBrush={(patch) => setDrawBrush((b) => ({ ...b, ...patch }))}
             basePreviewCanvas={hairMatCtrlRef.current?.baseCanvas ?? null}
             highlightPreviewCanvas={hairMatCtrlRef.current?.highlightCanvas ?? null}
             onUpdateHair={handleUpdateHair}
+            onAddControlPoint={handleAddControlPoint}
+            onRemoveControlPoint={handleRemoveControlPoint}
+            onSmoothStrand={handleSmoothStrand}
+            onDuplicateStrand={handleDuplicateStrand}
+            onDeleteStrand={handleDeleteStrand}
+            onConvertProceduralToEditable={handleConvertProceduralToEditable}
+            onResetSculptingCage={handleResetSculptingCage}
             onResetPhysics={() => hairPhysicsRef.current.resetToRest()}
           />
         ) : (
           <aside className="w-[300px] xl:w-[325px] shrink-0 border-l border-slate-800 bg-[#121622] overflow-y-auto p-3 space-y-3">
-            {/* 1. Body Proportions (Mixamo Bones + Child Counter-Scaling) */}
-            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenSections((s) => ({ ...s, body: !s.body }))}
-                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Sliders className="h-3.5 w-3.5 text-cyan-400" />
-                  Body Proportions (Mixamo)
-                </span>
-                {openSections.body ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                )}
-              </button>
-              {openSections.body && (
-                <div className="p-3 space-y-2.5">
-                  {BODY_SLIDER_META.map((item) => (
-                    <StudioSlider
-                      key={item.key}
-                      label={item.label}
-                      value={project.bodySliders[item.key]}
-                      min={item.min}
-                      max={item.max}
-                      step={item.step}
-                      displayValue={`${Math.round(project.bodySliders[item.key] * 100)}%`}
-                      testId={`body-slider-${item.key}`}
-                      onChange={(v) => handleUpdateBody(item.key, v)}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setProject((prev) => ({
-                        ...prev,
-                        bodySliders: createDefaultBodySliders(),
-                      }))
-                    }
-                    className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                  >
-                    Reset Body Proportions
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* 2. Procedural Head / Face Morph Targets */}
-            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenSections((s) => ({ ...s, morphs: !s.morphs }))}
-                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                  Head / Face Morphs
-                </span>
-                {openSections.morphs ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                )}
-              </button>
-              {openSections.morphs && (
-                <div className="p-3 space-y-2.5">
-                  {FACE_MORPH_META.map((item) => (
-                    <StudioSlider
-                      key={item.key}
-                      label={item.label}
-                      value={project.faceMorphs[item.key]}
-                      min={-1}
-                      max={1}
-                      step={0.02}
-                      accentClass="accent-indigo-400"
-                      displayValue={`${project.faceMorphs[item.key] >= 0 ? "+" : ""}${Math.round(
-                        project.faceMorphs[item.key] * 100,
-                      )}%`}
-                      testId={`face-morph-${item.key}`}
-                      onChange={(v) => handleUpdateMorph(item.key, v)}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setProject((prev) => ({
-                        ...prev,
-                        faceMorphs: createDefaultFaceMorphs(),
-                      }))
-                    }
-                    className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                  >
-                    Reset Face Morphs
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* 3. RGB Skin Color Controller */}
-            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenSections((s) => ({ ...s, skin: !s.skin }))}
-                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Palette className="h-3.5 w-3.5 text-amber-300" />
-                  RGB Skin Color
-                </span>
-                {openSections.skin ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                )}
-              </button>
-              {openSections.skin && (
-                <div className="p-3 space-y-2.5">
-                  {/* Skin Preset Swatches */}
-                  <div className="grid grid-cols-8 gap-1">
-                    {VROID_SKIN_SWATCHES.map((sw) => (
-                      <button
-                        key={sw.name}
-                        type="button"
-                        title={sw.name}
-                        data-testid={`skin-swatch-${sw.name.toLowerCase().replace(/\s+/g, "-")}`}
-                        onClick={() => handleUpdateSkin({ r: sw.r, g: sw.g, b: sw.b })}
-                        className={`h-6 rounded border transition-transform hover:scale-105 ${
-                          skinHex.toLowerCase() === sw.hex.toLowerCase()
-                            ? "border-cyan-400 ring-1 ring-cyan-400"
-                            : "border-white/15"
-                        }`}
-                        style={{ backgroundColor: sw.hex }}
+            {/* 1. Body Proportions (Visible in Body mode) */}
+            {workspaceMode === "body" && (
+              <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenSections((s) => ({ ...s, body: !s.body }))}
+                  className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sliders className="h-3.5 w-3.5 text-cyan-400" />
+                    Body Proportions (Mixamo)
+                  </span>
+                  {openSections.body ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                </button>
+                {openSections.body && (
+                  <div className="p-3 space-y-2.5">
+                    {BODY_SLIDER_META.map((item) => (
+                      <StudioSlider
+                        key={item.key}
+                        label={item.label}
+                        value={project.bodySliders[item.key]}
+                        min={item.min}
+                        max={item.max}
+                        step={item.step}
+                        displayValue={`${Math.round(project.bodySliders[item.key] * 100)}%`}
+                        testId={`body-slider-${item.key}`}
+                        onChange={(v) => handleUpdateBody(item.key, v)}
                       />
                     ))}
-                  </div>
-
-                  {/* Color Picker + Hex */}
-                  <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px]">
-                    <span className="text-slate-300 font-medium">Custom Skin Picker</span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] text-slate-400 uppercase">
-                        {skinHex}
-                      </span>
-                      <input
-                        type="color"
-                        value={skinHex}
-                        onChange={(e) => {
-                          const rgb = hexToRgb(e.target.value);
-                          if (rgb) handleUpdateSkin(rgb);
-                        }}
-                        className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
-                      />
-                    </div>
-                  </label>
-
-                  <StudioSlider
-                    label="Red (R)"
-                    value={project.skinColor.r}
-                    min={0}
-                    max={255}
-                    step={1}
-                    accentClass="accent-rose-400"
-                    displayValue={`${Math.round(project.skinColor.r)}`}
-                    testId="skin-slider-r"
-                    onChange={(v) => handleUpdateSkin({ r: v })}
-                  />
-                  <StudioSlider
-                    label="Green (G)"
-                    value={project.skinColor.g}
-                    min={0}
-                    max={255}
-                    step={1}
-                    accentClass="accent-emerald-400"
-                    displayValue={`${Math.round(project.skinColor.g)}`}
-                    testId="skin-slider-g"
-                    onChange={(v) => handleUpdateSkin({ g: v })}
-                  />
-                  <StudioSlider
-                    label="Blue (B)"
-                    value={project.skinColor.b}
-                    min={0}
-                    max={255}
-                    step={1}
-                    accentClass="accent-sky-400"
-                    displayValue={`${Math.round(project.skinColor.b)}`}
-                    testId="skin-slider-b"
-                    onChange={(v) => handleUpdateSkin({ b: v })}
-                  />
-
-                  <div className="pt-1 border-t border-slate-800/80 space-y-2">
-                    <StudioSlider
-                      label="Tint Blend"
-                      value={project.skinColor.tintStrength}
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      accentClass="accent-amber-400"
-                      displayValue={`${Math.round(project.skinColor.tintStrength * 100)}%`}
-                      onChange={(v) => handleUpdateSkin({ tintStrength: v })}
-                    />
-                    <StudioSlider
-                      label="Brightness"
-                      value={project.skinColor.brightness}
-                      min={-0.35}
-                      max={0.35}
-                      step={0.01}
-                      accentClass="accent-amber-400"
-                      displayValue={`${project.skinColor.brightness >= 0 ? "+" : ""}${Math.round(
-                        project.skinColor.brightness * 100,
-                      )}%`}
-                      onChange={(v) => handleUpdateSkin({ brightness: v })}
-                    />
-                    <StudioSlider
-                      label="Contrast"
-                      value={project.skinColor.contrast}
-                      min={-0.35}
-                      max={0.35}
-                      step={0.01}
-                      accentClass="accent-amber-400"
-                      displayValue={`${project.skinColor.contrast >= 0 ? "+" : ""}${Math.round(
-                        project.skinColor.contrast * 100,
-                      )}%`}
-                      onChange={(v) => handleUpdateSkin({ contrast: v })}
-                    />
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* 4. UV Face-Region Calibrator */}
-            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setOpenSections((s) => ({ ...s, uv: !s.uv }))}
-                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
-                  UV Face-Region Calibrator
-                </span>
-                {openSections.uv ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                )}
-              </button>
-              {openSections.uv && (
-                <div className="p-3 space-y-2.5">
-                  {/* UV Mode & Auto-Detect Action */}
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex flex-1 rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[10px] font-semibold">
-                      <button
-                        type="button"
-                        data-testid="uv-mode-face-atlas"
-                        onClick={() => handleSwitchUvMode("face-atlas")}
-                        className={`flex-1 rounded-xs py-1 transition-colors ${
-                          project.uvCalibration.uvMode === "face-atlas"
-                            ? "bg-emerald-500 text-slate-950"
-                            : "text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        Face Atlas
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="uv-mode-original"
-                        onClick={() => handleSwitchUvMode("original")}
-                        className={`flex-1 rounded-xs py-1 transition-colors ${
-                          project.uvCalibration.uvMode === "original"
-                            ? "bg-emerald-500 text-slate-950"
-                            : "text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        Original UVs
-                      </button>
-                    </div>
                     <button
                       type="button"
-                      data-testid="auto-detect-uv-btn"
-                      onClick={handleAutoDetectFaceUvs}
-                      title="Auto-detect front-facing head UV bounds"
-                      className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                      onClick={() =>
+                        setProject((prev) => ({
+                          ...prev,
+                          bodySliders: createDefaultBodySliders(),
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
                     >
-                      <Wand2 className="h-3 w-3" />
-                      Auto
+                      Reset Body Proportions
                     </button>
                   </div>
+                )}
+              </section>
+            )}
 
-                  {/* Inline Miniature 2D UV Wireframe + Face Box Preview */}
-                  <canvas
-                    ref={miniUvCanvasRef}
-                    width={260}
-                    height={260}
-                    className="w-full aspect-square rounded-lg border border-slate-800 bg-[#090c12]"
-                  />
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <StudioSlider
-                      label="UV Center U"
-                      value={project.uvCalibration.u}
-                      min={0.05}
-                      max={0.95}
-                      step={0.005}
-                      accentClass="accent-emerald-400"
-                      onChange={(v) => handleUpdateUv({ u: v })}
-                    />
-                    <StudioSlider
-                      label="UV Center V"
-                      value={project.uvCalibration.v}
-                      min={0.05}
-                      max={0.95}
-                      step={0.005}
-                      accentClass="accent-emerald-400"
-                      onChange={(v) => handleUpdateUv({ v })}
-                    />
-                    <StudioSlider
-                      label="UV Width"
-                      value={project.uvCalibration.width}
-                      min={0.08}
-                      max={0.95}
-                      step={0.005}
-                      accentClass="accent-emerald-400"
-                      onChange={(v) => handleUpdateUv({ width: v })}
-                    />
-                    <StudioSlider
-                      label="UV Height"
-                      value={project.uvCalibration.height}
-                      min={0.08}
-                      max={0.95}
-                      step={0.005}
-                      accentClass="accent-emerald-400"
-                      onChange={(v) => handleUpdateUv({ height: v })}
-                    />
+            {/* 2. Procedural Head / Face Morph Targets (Face & Skin mode) */}
+            {workspaceMode === "face" && (
+              <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenSections((s) => ({ ...s, morphs: !s.morphs }))}
+                  className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                    Head / Face Morphs
+                  </span>
+                  {openSections.morphs ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                </button>
+                {openSections.morphs && (
+                  <div className="p-3 space-y-2.5">
+                    {FACE_MORPH_META.map((item) => (
+                      <StudioSlider
+                        key={item.key}
+                        label={item.label}
+                        value={project.faceMorphs[item.key]}
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        accentClass="accent-indigo-400"
+                        displayValue={`${project.faceMorphs[item.key] >= 0 ? "+" : ""}${Math.round(
+                          project.faceMorphs[item.key] * 100,
+                        )}%`}
+                        testId={`face-morph-${item.key}`}
+                        onChange={(v) => handleUpdateMorph(item.key, v)}
+                      />
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProject((prev) => ({
+                          ...prev,
+                          faceMorphs: createDefaultFaceMorphs(),
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                    >
+                      Reset Face Morphs
+                    </button>
                   </div>
+                )}
+              </section>
+            )}
 
-                  <StudioSlider
-                    label="UV Rotation"
-                    value={project.uvCalibration.rotationDeg}
-                    min={-180}
-                    max={180}
-                    step={1}
-                    accentClass="accent-emerald-400"
-                    displayValue={`${Math.round(project.uvCalibration.rotationDeg)}°`}
-                    onChange={(v) => handleUpdateUv({ rotationDeg: v })}
-                  />
+            {/* 3. RGB Skin Color Controller (Face & Skin mode) */}
+            {workspaceMode === "face" && (
+              <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenSections((s) => ({ ...s, skin: !s.skin }))}
+                  className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Palette className="h-3.5 w-3.5 text-amber-300" />
+                    RGB Skin Color
+                  </span>
+                  {openSections.skin ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                </button>
+                {openSections.skin && (
+                  <div className="p-3 space-y-2.5">
+                    {/* Skin Preset Swatches */}
+                    <div className="grid grid-cols-8 gap-1">
+                      {VROID_SKIN_SWATCHES.map((sw) => (
+                        <button
+                          key={sw.name}
+                          type="button"
+                          title={sw.name}
+                          data-testid={`skin-swatch-${sw.name.toLowerCase().replace(/\s+/g, "-")}`}
+                          onClick={() => handleUpdateSkin({ r: sw.r, g: sw.g, b: sw.b })}
+                          className={`h-6 rounded border transition-transform hover:scale-105 ${
+                            skinHex.toLowerCase() === sw.hex.toLowerCase()
+                              ? "border-cyan-400 ring-1 ring-cyan-400"
+                              : "border-white/15"
+                          }`}
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      ))}
+                    </div>
 
-                  <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px] cursor-pointer">
-                    <span className="text-slate-300 font-medium">Flip V Vertically</span>
-                    <input
-                      type="checkbox"
-                      checked={project.uvCalibration.flipV}
-                      onChange={(e) => handleUpdateUv({ flipV: e.target.checked })}
-                      className="h-3.5 w-3.5 accent-emerald-400"
+                    {/* Color Picker + Hex */}
+                    <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px]">
+                      <span className="text-slate-300 font-medium">Custom Skin Picker</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-slate-400 uppercase">
+                          {skinHex}
+                        </span>
+                        <input
+                          type="color"
+                          value={skinHex}
+                          onChange={(e) => {
+                            const rgb = hexToRgb(e.target.value);
+                            if (rgb) handleUpdateSkin(rgb);
+                          }}
+                          className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                        />
+                      </div>
+                    </label>
+
+                    <StudioSlider
+                      label="Red (R)"
+                      value={project.skinColor.r}
+                      min={0}
+                      max={255}
+                      step={1}
+                      accentClass="accent-rose-400"
+                      displayValue={`${Math.round(project.skinColor.r)}`}
+                      testId="skin-slider-r"
+                      onChange={(v) => handleUpdateSkin({ r: v })}
                     />
-                  </label>
-                </div>
-              )}
-            </section>
+                    <StudioSlider
+                      label="Green (G)"
+                      value={project.skinColor.g}
+                      min={0}
+                      max={255}
+                      step={1}
+                      accentClass="accent-emerald-400"
+                      displayValue={`${Math.round(project.skinColor.g)}`}
+                      testId="skin-slider-g"
+                      onChange={(v) => handleUpdateSkin({ g: v })}
+                    />
+                    <StudioSlider
+                      label="Blue (B)"
+                      value={project.skinColor.b}
+                      min={0}
+                      max={255}
+                      step={1}
+                      accentClass="accent-sky-400"
+                      displayValue={`${Math.round(project.skinColor.b)}`}
+                      testId="skin-slider-b"
+                      onChange={(v) => handleUpdateSkin({ b: v })}
+                    />
+
+                    <div className="pt-1 border-t border-slate-800/80 space-y-2">
+                      <StudioSlider
+                        label="Tint Blend"
+                        value={project.skinColor.tintStrength}
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        accentClass="accent-amber-400"
+                        displayValue={`${Math.round(project.skinColor.tintStrength * 100)}%`}
+                        onChange={(v) => handleUpdateSkin({ tintStrength: v })}
+                      />
+                      <StudioSlider
+                        label="Brightness"
+                        value={project.skinColor.brightness}
+                        min={-0.35}
+                        max={0.35}
+                        step={0.01}
+                        accentClass="accent-amber-400"
+                        displayValue={`${project.skinColor.brightness >= 0 ? "+" : ""}${Math.round(
+                          project.skinColor.brightness * 100,
+                        )}%`}
+                        onChange={(v) => handleUpdateSkin({ brightness: v })}
+                      />
+                      <StudioSlider
+                        label="Contrast"
+                        value={project.skinColor.contrast}
+                        min={-0.35}
+                        max={0.35}
+                        step={0.01}
+                        accentClass="accent-amber-400"
+                        displayValue={`${project.skinColor.contrast >= 0 ? "+" : ""}${Math.round(
+                          project.skinColor.contrast * 100,
+                        )}%`}
+                        onChange={(v) => handleUpdateSkin({ contrast: v })}
+                      />
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 4. UV Face-Region Calibrator (Face & Skin mode) */}
+            {workspaceMode === "face" && (
+              <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenSections((s) => ({ ...s, uv: !s.uv }))}
+                  className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
+                    UV Face-Region Calibrator
+                  </span>
+                  {openSections.uv ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                </button>
+                {openSections.uv && (
+                  <div className="p-3 space-y-2.5">
+                    {/* UV Mode & Auto-Detect Action */}
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex flex-1 rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          data-testid="uv-mode-face-atlas"
+                          onClick={() => handleSwitchUvMode("face-atlas")}
+                          className={`flex-1 rounded-xs py-1 transition-colors ${
+                            project.uvCalibration.uvMode === "face-atlas"
+                              ? "bg-emerald-500 text-slate-950"
+                              : "text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          Face Atlas
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="uv-mode-original"
+                          onClick={() => handleSwitchUvMode("original")}
+                          className={`flex-1 rounded-xs py-1 transition-colors ${
+                            project.uvCalibration.uvMode === "original"
+                              ? "bg-emerald-500 text-slate-950"
+                              : "text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          Original UVs
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="auto-detect-uv-btn"
+                        onClick={handleAutoDetectFaceUvs}
+                        title="Auto-detect front-facing head UV bounds"
+                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        <Wand2 className="h-3 w-3" />
+                        Auto
+                      </button>
+                    </div>
+
+                    {/* Inline Miniature 2D UV Wireframe + Face Box Preview */}
+                    <canvas
+                      ref={miniUvCanvasRef}
+                      width={260}
+                      height={260}
+                      className="w-full aspect-square rounded-lg border border-slate-800 bg-[#090c12]"
+                    />
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <StudioSlider
+                        label="UV Center U"
+                        value={project.uvCalibration.u}
+                        min={0.05}
+                        max={0.95}
+                        step={0.005}
+                        accentClass="accent-emerald-400"
+                        onChange={(v) => handleUpdateUv({ u: v })}
+                      />
+                      <StudioSlider
+                        label="UV Center V"
+                        value={project.uvCalibration.v}
+                        min={0.05}
+                        max={0.95}
+                        step={0.005}
+                        accentClass="accent-emerald-400"
+                        onChange={(v) => handleUpdateUv({ v })}
+                      />
+                      <StudioSlider
+                        label="UV Width"
+                        value={project.uvCalibration.width}
+                        min={0.08}
+                        max={0.95}
+                        step={0.005}
+                        accentClass="accent-emerald-400"
+                        onChange={(v) => handleUpdateUv({ width: v })}
+                      />
+                      <StudioSlider
+                        label="UV Height"
+                        value={project.uvCalibration.height}
+                        min={0.08}
+                        max={0.95}
+                        step={0.005}
+                        accentClass="accent-emerald-400"
+                        onChange={(v) => handleUpdateUv({ height: v })}
+                      />
+                    </div>
+
+                    <StudioSlider
+                      label="UV Rotation"
+                      value={project.uvCalibration.rotationDeg}
+                      min={-180}
+                      max={180}
+                      step={1}
+                      accentClass="accent-emerald-400"
+                      displayValue={`${Math.round(project.uvCalibration.rotationDeg)}°`}
+                      onChange={(v) => handleUpdateUv({ rotationDeg: v })}
+                    />
+
+                    <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px] cursor-pointer">
+                      <span className="text-slate-300 font-medium">Flip V Vertically</span>
+                      <input
+                        type="checkbox"
+                        checked={project.uvCalibration.flipV}
+                        onChange={(e) => handleUpdateUv({ flipV: e.target.checked })}
+                        className="h-3.5 w-3.5 accent-emerald-400"
+                      />
+                    </label>
+                  </div>
+                )}
+              </section>
+            )}
           </aside>
         )}
       </div>

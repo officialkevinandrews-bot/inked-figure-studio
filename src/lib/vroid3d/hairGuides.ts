@@ -3,6 +3,29 @@ import type { ModelDiagnostics } from "./modelInspector";
 
 export type HairGroupId = "bangs" | "sides" | "back" | "ahoge";
 
+export type SculptingCageParam = "crown" | "front" | "left" | "right" | "back" | "hem";
+
+export interface SculptingCageConfig {
+  /** Crown lift offset in normalized skull units (-0.30 .. +0.30). */
+  heightOffset: number;
+  /** Radial expansion away from scalp ellipsoid (0.04 .. 0.42). */
+  radialOffset: number;
+  /** Downward drape length multiplier below skull equator (0.4 .. 2.0). */
+  length: number;
+  /** Bottom hem outward flare (-0.25 .. +0.45). */
+  flare: number;
+  /** Inward curl near bottom hem (-0.30 .. +0.50). */
+  curveInward: number;
+}
+
+export const DEFAULT_SCULPTING_CAGE: SculptingCageConfig = {
+  heightOffset: 0,
+  radialOffset: 0.13,
+  length: 1.0,
+  flare: 0.08,
+  curveInward: 0.12,
+};
+
 export const HAIR_GROUP_LABELS: Record<HairGroupId, string> = {
   bangs: "Bangs",
   sides: "Sides",
@@ -327,14 +350,330 @@ export function evaluateGuideSurfacePoint(
 }
 
 /**
- * Builds interactive 3D Guide wireframes, draggable handle spheres, and invisible raycast cage meshes.
+ * Inversely solves the raw `controlPoints[pointIndex].pos` for a guide handle dragged to
+ * `targetLocal` in skull-local space so direct 3D handle dragging tracks 1:1 under the cursor
+ * regardless of `length`, `height`, `fitToHead`, or `radialOffset`.
+ */
+export function solveGuideControlPointForTarget(
+  guide: HairGuideConfig,
+  pointIndex: number,
+  targetLocal: THREE.Vector3,
+  ellipsoid: [number, number, number],
+): [number, number, number] {
+  const safeTarget = targetLocal.clone();
+  if (guide.group !== "ahoge") {
+    projectPointOutsideScalp(
+      safeTarget,
+      ellipsoid,
+      Math.max(0.03, guide.radialOffset * 0.55),
+      safeTarget,
+    );
+  }
+
+  const orig = guide.controlPoints[pointIndex]?.pos ?? [0, 0, 0];
+  let cx = orig[0];
+  let cy = orig[1];
+  let cz = orig[2];
+
+  // Damped fixed-point refinement over getParameterizedGuideSpinePoints
+  for (let iter = 0; iter < 5; iter++) {
+    const trialGuide: HairGuideConfig = {
+      ...guide,
+      controlPoints: guide.controlPoints.map((cp, idx) =>
+        idx === pointIndex ? { ...cp, pos: [cx, cy, cz] } : cp,
+      ),
+    };
+    const evaluated = getParameterizedGuideSpinePoints(trialGuide, ellipsoid)[pointIndex];
+    if (!evaluated) break;
+    const dx = safeTarget.x - evaluated.x;
+    const dy = safeTarget.y - evaluated.y;
+    const dz = safeTarget.z - evaluated.z;
+    if (dx * dx + dy * dy + dz * dz < 1e-6) break;
+    cx += dx * 0.85;
+    cy += dy * 0.85;
+    cz += dz * 0.85;
+  }
+
+  return [Number(cx.toFixed(4)), Number(cy.toFixed(4)), Number(cz.toFixed(4))];
+}
+
+/**
+ * Evaluates a point `(azRad in [-PI..PI], vFrac in [0..1])` on the 360-degree translucent
+ * VRoid Sculpting Guide Cage wrapping smoothly around crown, temples, cheeks, nape, and shoulders.
+ */
+export function evaluateSculptingCagePoint(
+  cage: SculptingCageConfig,
+  ellipsoid: [number, number, number],
+  azRad: number,
+  vFrac: number,
+  out?: THREE.Vector3,
+): THREE.Vector3 {
+  const [rx, ry, rz] = ellipsoid;
+  const v = Math.max(0, Math.min(1, vFrac));
+  const sinA = Math.sin(azRad);
+  const cosA = Math.cos(azRad);
+
+  // Upper dome (0..0.46) transitions smoothly into lower drape skirt (0.46..1.0)
+  const domeSplit = 0.46;
+  const rScale = 1 + Math.max(0.03, cage.radialOffset);
+
+  let x = 0;
+  let y = 0;
+  let z = 0;
+
+  if (v <= domeSplit) {
+    const u = v / domeSplit;
+    const polar = u * (Math.PI * 0.52);
+    const sinP = Math.sin(polar);
+    const cosP = Math.cos(polar);
+    const crownBoost = cage.heightOffset * (1 - u * 0.55);
+
+    x = rx * rScale * sinP * sinA;
+    y = ry * rScale * cosP + crownBoost;
+    z = rz * rScale * sinP * cosA;
+  } else {
+    const t = (v - domeSplit) / (1 - domeSplit);
+    const eqPolar = Math.PI * 0.52;
+    const eqSin = Math.sin(eqPolar);
+    const eqCos = Math.cos(eqPolar);
+
+    const eqY = ry * rScale * eqCos + cage.heightOffset * 0.45;
+    const hemDrop = ry * (0.32 + 1.08 * cage.length);
+    y = eqY - hemDrop * t;
+
+    // Smooth radial flare at mid-drape followed by subtle inward hem curve near tips
+    const flareOffset = cage.flare * Math.sin(t * Math.PI * 0.85) * (0.4 + 0.6 * t);
+    const inwardPull = cage.curveInward * Math.pow(t, 1.8) * 0.48;
+    // Slight front clearance bulge over forehead/cheeks
+    const frontClearance = cosA > 0 ? cosA * 0.05 * (1 - t * 0.5) : 0;
+    const radMul = Math.max(0.55, rScale * eqSin + flareOffset - inwardPull + frontClearance);
+
+    x = rx * radMul * sinA;
+    z = rz * radMul * cosA;
+  }
+
+  const target = out ?? new THREE.Vector3();
+  target.set(x, y, z);
+  projectPointOutsideScalp(target, ellipsoid, Math.max(0.03, cage.radialOffset * 0.45), target);
+  return target;
+}
+
+const CAGE_SEG_AZ = 36;
+const CAGE_SEG_V = 16;
+
+function writeSculptingCagePositions(
+  positions: Float32Array,
+  cage: SculptingCageConfig,
+  ellipsoid: [number, number, number],
+): void {
+  const tmp = new THREE.Vector3();
+  for (let iv = 0; iv <= CAGE_SEG_V; iv++) {
+    const vFrac = iv / CAGE_SEG_V;
+    for (let ia = 0; ia <= CAGE_SEG_AZ; ia++) {
+      const az = (ia / CAGE_SEG_AZ) * Math.PI * 2;
+      evaluateSculptingCagePoint(cage, ellipsoid, az, vFrac, tmp);
+      const idx = (iv * (CAGE_SEG_AZ + 1) + ia) * 3;
+      positions[idx] = tmp.x;
+      positions[idx + 1] = tmp.y;
+      positions[idx + 2] = tmp.z;
+    }
+  }
+}
+
+function getCageHandleDefinitions(
+  cage: SculptingCageConfig,
+  ellipsoid: [number, number, number],
+): { param: SculptingCageParam; pos: THREE.Vector3; color: number }[] {
+  return [
+    {
+      param: "crown",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, 0, 0.02),
+      color: 0xffffff,
+    },
+    {
+      param: "front",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, 0, 0.52),
+      color: 0x22d3ee,
+    },
+    {
+      param: "left",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, Math.PI * 0.5, 0.56),
+      color: 0xa78bfa,
+    },
+    {
+      param: "right",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, -Math.PI * 0.5, 0.56),
+      color: 0xa78bfa,
+    },
+    {
+      param: "back",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, Math.PI, 0.56),
+      color: 0x34d399,
+    },
+    {
+      param: "hem",
+      pos: evaluateSculptingCagePoint(cage, ellipsoid, Math.PI, 1.0),
+      color: 0xfbbf24,
+    },
+  ];
+}
+
+/**
+ * Builds the 360-degree VRoid Sculpting Guide Cage group:
+ * - Always includes an invisible FrontSide raycast hit proxy for reliable Freehand Brush drawing from any angle.
+ * - Optionally displays translucent cyan VRoid wireframe cage & draggable cage handles.
+ */
+export function buildSculptingCageGroup(
+  cage: SculptingCageConfig,
+  ellipsoid: [number, number, number],
+  showVisual: boolean,
+  showHandles: boolean,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = "sculptingCageGroup";
+
+  const vertCount = (CAGE_SEG_AZ + 1) * (CAGE_SEG_V + 1);
+  const positions = new Float32Array(vertCount * 3);
+  writeSculptingCagePositions(positions, cage, ellipsoid);
+
+  const indices: number[] = [];
+  for (let iv = 0; iv < CAGE_SEG_V; iv++) {
+    for (let ia = 0; ia < CAGE_SEG_AZ; ia++) {
+      const a = iv * (CAGE_SEG_AZ + 1) + ia;
+      const b = a + 1;
+      const c = a + (CAGE_SEG_AZ + 1);
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const sharedGeo = new THREE.BufferGeometry();
+  sharedGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  sharedGeo.setIndex(indices);
+  sharedGeo.computeVertexNormals();
+
+  // 1. Always-active invisible FrontSide raycast proxy (enables 360-deg brush strokes from any view)
+  const hitProxyMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+    side: THREE.FrontSide,
+  });
+  const hitProxy = new THREE.Mesh(sharedGeo, hitProxyMat);
+  hitProxy.frustumCulled = false;
+  hitProxy.renderOrder = 1;
+  hitProxy.userData = { kind: "sculpting-cage-hit" };
+  group.add(hitProxy);
+
+  if (showVisual) {
+    // 2. Subtle cyan translucent shell + crisp VRoid wireframe grid
+    const shellMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const shellMesh = new THREE.Mesh(sharedGeo, shellMat);
+    shellMesh.frustumCulled = false;
+    shellMesh.renderOrder = 11;
+    shellMesh.userData = { kind: "sculpting-cage-visual" };
+    group.add(shellMesh);
+
+    const wireMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const wireMesh = new THREE.Mesh(sharedGeo, wireMat);
+    wireMesh.frustumCulled = false;
+    wireMesh.renderOrder = 12;
+    wireMesh.userData = { kind: "sculpting-cage-wire" };
+    group.add(wireMesh);
+  }
+
+  if (showHandles) {
+    const defs = getCageHandleDefinitions(cage, ellipsoid);
+    const visGeo = new THREE.SphereGeometry(0.05, 14, 12);
+    const hitGeo = new THREE.SphereGeometry(0.135, 10, 8);
+    for (const def of defs) {
+      const hitMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const collider = new THREE.Mesh(hitGeo, hitMat);
+      collider.position.copy(def.pos);
+      collider.frustumCulled = false;
+      collider.renderOrder = 34;
+
+      const visMat = new THREE.MeshBasicMaterial({
+        color: def.color,
+        depthTest: false,
+      });
+      const visSphere = new THREE.Mesh(visGeo, visMat);
+      visSphere.frustumCulled = false;
+      visSphere.renderOrder = 35;
+      visSphere.userData = { kind: "handle-visual" };
+      collider.add(visSphere);
+
+      collider.userData = {
+        kind: "cage-handle",
+        cageParam: def.param,
+        visualMesh: visSphere,
+        baseColor: def.color,
+      };
+      group.add(collider);
+    }
+  }
+
+  return group;
+}
+
+/**
+ * Updates the 360-degree Sculpting Guide Cage geometry and handle positions in-place at 60fps
+ * during handle drags (zero object teardown!).
+ */
+export function updateSculptingCageGroupGeometry(
+  cageGroup: THREE.Group,
+  cage: SculptingCageConfig,
+  ellipsoid: [number, number, number],
+): void {
+  let updatedGeo = false;
+  const defs = getCageHandleDefinitions(cage, ellipsoid);
+
+  cageGroup.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.userData?.kind === "sculpting-cage-hit" && !updatedGeo) {
+      const posAttr = m.geometry.attributes.position as THREE.BufferAttribute | undefined;
+      if (posAttr) {
+        writeSculptingCagePositions(posAttr.array as Float32Array, cage, ellipsoid);
+        posAttr.needsUpdate = true;
+        m.geometry.computeVertexNormals();
+        updatedGeo = true;
+      }
+    } else if (m.userData?.kind === "cage-handle") {
+      const match = defs.find((d) => d.param === m.userData?.cageParam);
+      if (match) m.position.copy(match.pos);
+    }
+  });
+}
+
+/**
+ * Builds interactive 3D Guide wireframes, draggable handle spheres, and guide surface meshes.
  */
 export function buildGuideVisualGroup(
   guides: HairGuideConfig[],
   activeGuideId: string | null,
   ellipsoid: [number, number, number],
   showGuides: boolean,
-  editMode: boolean,
+  showHandles: boolean,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = "hairGuidesVisual";
@@ -348,7 +687,7 @@ export function buildGuideVisualGroup(
     const sides: (1 | -1)[] = guide.mirrorX ? [1, -1] : [1];
 
     for (const side of sides) {
-      // 1. Invisible (or faint wireframe on active guide) raycast cage surface for 3D Draw Stroke mode
+      // 1. Wireframe surface guide mesh for active or visible guides
       const uSteps = 8;
       const vSteps = 10;
       const positions = new Float32Array((uSteps + 1) * (vSteps + 1) * 3);
@@ -384,16 +723,17 @@ export function buildGuideVisualGroup(
         color,
         wireframe: true,
         transparent: true,
-        opacity: showGuides ? (isActive ? 0.22 : 0.08) : 0.0,
+        opacity: showGuides ? (isActive ? 0.3 : 0.1) : isActive && showHandles ? 0.14 : 0.0,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
       const surfMesh = new THREE.Mesh(surfGeo, surfMat);
-      surfMesh.visible = showGuides || isActive;
+      surfMesh.visible = showGuides || (showHandles && isActive);
+      surfMesh.frustumCulled = false;
       surfMesh.userData = { kind: "guide-surface", guideId: guide.id, side };
       group.add(surfMesh);
 
-      if (showGuides) {
+      if (showGuides || (isActive && showHandles)) {
         // 2. Center spline curve line
         const linePts: THREE.Vector3[] = [];
         for (let iv = 0; iv <= 16; iv++) {
@@ -407,29 +747,54 @@ export function buildGuideVisualGroup(
           depthTest: false,
         });
         const line = new THREE.Line(lineGeo, lineMat);
+        line.frustumCulled = false;
         line.renderOrder = 20;
+        if (isActive && side === 1) {
+          line.userData = { kind: "guide-center-line", guideId: guide.id };
+        }
         group.add(line);
       }
     }
 
-    // 3. Draggable control handles (primary side) when guides are visible or editing points
-    if ((showGuides || editMode) && isActive) {
+    // 3. Generous double-layered draggable control handles (visual sphere + large hit collider)
+    if ((showGuides || showHandles) && isActive) {
       const spinePts = getParameterizedGuideSpinePoints(guide, ellipsoid);
-      const handleGeo = new THREE.SphereGeometry(0.055, 12, 10);
+      const visGeo = new THREE.SphereGeometry(0.046, 14, 12);
+      const hitGeo = new THREE.SphereGeometry(0.128, 10, 8);
       spinePts.forEach((pt, pointIndex) => {
-        const handleMat = new THREE.MeshBasicMaterial({
-          color: pointIndex === 0 ? 0xffffff : color,
+        const isRoot = pointIndex === 0;
+        const isTip = pointIndex === spinePts.length - 1;
+        const baseColorNum = isRoot ? 0xffffff : isTip ? 0xfbbf24 : color.getHex();
+
+        const hitMat = new THREE.MeshBasicMaterial({
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
           depthTest: false,
         });
-        const handle = new THREE.Mesh(handleGeo, handleMat);
-        handle.position.copy(pt);
-        handle.renderOrder = 30;
-        handle.userData = {
+        const collider = new THREE.Mesh(hitGeo, hitMat);
+        collider.position.copy(pt);
+        collider.frustumCulled = false;
+        collider.renderOrder = 32;
+
+        const handleMat = new THREE.MeshBasicMaterial({
+          color: baseColorNum,
+          depthTest: false,
+        });
+        const visSphere = new THREE.Mesh(visGeo, handleMat);
+        visSphere.frustumCulled = false;
+        visSphere.renderOrder = 33;
+        visSphere.userData = { kind: "handle-visual" };
+        collider.add(visSphere);
+
+        collider.userData = {
           kind: "guide-handle",
           guideId: guide.id,
           pointIndex,
+          visualMesh: visSphere,
+          baseColor: baseColorNum,
         };
-        group.add(handle);
+        group.add(collider);
       });
     }
   }

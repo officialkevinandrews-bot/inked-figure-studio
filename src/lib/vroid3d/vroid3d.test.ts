@@ -20,11 +20,16 @@ import {
 } from "./rigAndMorphs";
 import { analyzeAndPrepareFaceUvs } from "./modelInspector";
 import {
+  buildSculptingCageGroup,
   computeHeadScalpFrame,
   createDefaultHairGuides,
   createFittedScalpCapGeometry,
+  DEFAULT_SCULPTING_CAGE,
   evaluateGuideSurfacePoint,
+  evaluateSculptingCagePoint,
+  getParameterizedGuideSpinePoints,
   projectPointOutsideScalp,
+  solveGuideControlPointForTarget,
   syncHairGroupToHead,
 } from "./hairGuides";
 import {
@@ -32,7 +37,10 @@ import {
   convertProceduralToEditableStrands,
   DEFAULT_PROCEDURAL_HAIR_PARAMS,
   generateProceduralStrandsForGuide,
+  insertStrandControlPoint,
   refineDrawnStrokeToStrand,
+  removeStrandControlPoint,
+  smoothStrandPoints,
   type HairCrossSection,
 } from "./hairSplineEngine";
 import { hslToRgb, parseHexToRgb, rgbToHexString, rgbToHsl } from "./hairMaterials";
@@ -40,6 +48,7 @@ import { computeHeadTestRotation, DEFAULT_HAIR_PHYSICS, HairPhysicsSimulator } f
 import {
   applyHairPresetToState,
   BUILTIN_HAIR_PRESETS,
+  cloneHairProjectState,
   createUserPresetFromState,
   deleteSavedHairPreset,
   exportHairPresetJson,
@@ -471,10 +480,43 @@ describe("VRoid3D Phase 2 — hairGuides & head anchoring", () => {
     expect(capGeo.attributes.position.count).toBeGreaterThan(200);
     expect(capGeo.index?.count ?? 0).toBeGreaterThan(300);
   });
+
+  it("evaluates 360-deg sculpting cage outside scalp and solves inverse guide handles accurately", () => {
+    const ellipsoid: [number, number, number] = [0.92, 1.08, 0.98];
+    const angles = [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5];
+    for (const az of angles) {
+      const pt = evaluateSculptingCagePoint(DEFAULT_SCULPTING_CAGE, ellipsoid, az, 0.45);
+      const normDist = Math.hypot(pt.x / ellipsoid[0], pt.y / ellipsoid[1], pt.z / ellipsoid[2]);
+      expect(normDist).toBeGreaterThan(1.03);
+    }
+
+    const cageGroup = buildSculptingCageGroup(DEFAULT_SCULPTING_CAGE, ellipsoid, true, true);
+    let hitProxyCount = 0;
+    let cageHandleCount = 0;
+    cageGroup.traverse((o) => {
+      if (o.userData?.kind === "sculpting-cage-hit") hitProxyCount++;
+      if (o.userData?.kind === "cage-handle") cageHandleCount++;
+    });
+    expect(hitProxyCount).toBe(1);
+    expect(cageHandleCount).toBe(6);
+
+    const guides = createDefaultHairGuides();
+    const scaledGuide = { ...guides[0]!, length: 1.5, height: 0.15, fitToHead: 0.85 };
+    const target = new THREE.Vector3(0.32, 0.45, 1.25);
+    const solvedPos = solveGuideControlPointForTarget(scaledGuide, 2, target, ellipsoid);
+    const updatedGuide = {
+      ...scaledGuide,
+      controlPoints: scaledGuide.controlPoints.map((cp, idx) =>
+        idx === 2 ? { ...cp, pos: solvedPos } : cp,
+      ),
+    };
+    const spine = getParameterizedGuideSpinePoints(updatedGuide, ellipsoid);
+    expect(spine[2]!.distanceTo(target)).toBeLessThan(0.015);
+  });
 });
 
 describe("VRoid3D Phase 2 — hairSplineEngine", () => {
-  it("extrudes valid diamond, crescent, and tube strand geometries with clean [0..1] UVs", () => {
+  it("extrudes valid diamond, crescent, tube, and flat strand geometries with clean [0..1] UVs", () => {
     const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
     const guides = createDefaultHairGuides();
     const generated = generateProceduralStrandsForGuide(
@@ -484,7 +526,7 @@ describe("VRoid3D Phase 2 — hairSplineEngine", () => {
     );
     expect(generated).toHaveLength(4);
 
-    const shapes: HairCrossSection[] = ["diamond", "crescent", "tube"];
+    const shapes: HairCrossSection[] = ["diamond", "crescent", "tube", "flat"];
     for (const shape of shapes) {
       const geo = buildStrandGeometry({ ...generated[0]!, crossSection: shape }, 1, undefined, 12);
       const pos = geo.attributes.position;
@@ -498,6 +540,34 @@ describe("VRoid3D Phase 2 — hairSplineEngine", () => {
         expect(uv.getY(i)).toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  it("supports insert/remove/smooth spline operations and deterministic excludedProceduralIds", () => {
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const guides = createDefaultHairGuides();
+    const params = { ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs, strandCount: 4 };
+    const full = generateProceduralStrandsForGuide(guides[0]!, params, ellipsoid);
+    const excluded = generateProceduralStrandsForGuide(
+      guides[0]!,
+      params,
+      ellipsoid,
+      new Set([full[1]!.id]),
+    );
+    expect(excluded).toHaveLength(3);
+    // Lock #3 (index 2 in full) must keep the exact same geometry even after excluding lock #2!
+    expect(excluded[1]!.id).toBe(full[2]!.id);
+    expect(excluded[1]!.points).toEqual(full[2]!.points);
+
+    const editable = convertProceduralToEditableStrands(full.slice(0, 1), 99)[0]!;
+    const added = insertStrandControlPoint(editable);
+    expect(added.points.length).toBe(editable.points.length + 1);
+    const removed = removeStrandControlPoint(added);
+    expect(removed.points.length).toBe(editable.points.length);
+    const smoothed = smoothStrandPoints(removed, ellipsoid, 0.5);
+    expect(smoothed.points[0]).toEqual(removed.points[0]);
+    expect(smoothed.points[smoothed.points.length - 1]).toEqual(
+      removed.points[removed.points.length - 1],
+    );
   });
 
   it("converts procedural strands to editable strands and refines hand-drawn 3D strokes", () => {
@@ -609,6 +679,21 @@ describe("VRoid3D Phase 2 — hairPresets", () => {
     expect(imported.guides.length).toBe(4);
 
     expect(() => parseHairPresetJson("{bad-json")).toThrow();
+
+    // Backward-compatible hydration for legacy preset JSON missing sculptingCage/excludedProceduralIds
+    const legacyParsed = JSON.parse(json) as Record<string, unknown>;
+    delete legacyParsed.sculptingCage;
+    delete legacyParsed.excludedProceduralIds;
+    const hydrated = parseHairPresetJson(JSON.stringify(legacyParsed));
+    expect(hydrated.sculptingCage).toEqual(DEFAULT_SCULPTING_CAGE);
+    expect(hydrated.excludedProceduralIds).toEqual([]);
+
+    // Immutable deep clone check for Undo/Redo snapshots
+    const cloned = cloneHairProjectState(state);
+    cloned.sculptingCage.length = 1.9;
+    cloned.guides[0]!.height = 0.25;
+    expect(state.sculptingCage.length).not.toBe(1.9);
+    expect(state.guides[0]!.height).not.toBe(0.25);
 
     list = deleteSavedHairPreset(list, "preset-user-1");
     expect(list).toHaveLength(0);

@@ -6,7 +6,7 @@ import {
   type HairGuideConfig,
 } from "./hairGuides";
 
-export type HairCrossSection = "diamond" | "crescent" | "tube";
+export type HairCrossSection = "diamond" | "crescent" | "tube" | "flat";
 
 export interface HairStrandData {
   id: string;
@@ -129,6 +129,16 @@ export function getCrossSectionProfile(
       { x: 0.5, z: -0.18, u: 1.0 },
       { x: 0.0, z: -0.35, u: 0.5 },
       { x: -0.5, z: -0.18, u: 0.0 },
+    ];
+  }
+  if (kind === "flat") {
+    // Slim feather-light ribbon strip for delicate wispy locks & anime bangs
+    return [
+      { x: -0.5, z: 0.0, u: 0.0 },
+      { x: 0.0, z: 0.22, u: 0.5 },
+      { x: 0.5, z: 0.0, u: 1.0 },
+      { x: 0.0, z: -0.18, u: 0.5 },
+      { x: -0.5, z: 0.0, u: 0.0 },
     ];
   }
   // "diamond": classic VRoid crisp 4-sided diamond prism with sharp front highlight ridge
@@ -340,13 +350,15 @@ export function updateStrandGeometryPositions(
 }
 
 /**
- * Generates procedural multi-strand hair locks distributed across a VRoid 3D Hair Guide.
- * Deterministic via seeded PRNG so parameter tweaks are smooth and repeatable.
+ * Generates procedural multi-strand hair locks distributed across a VRoid 3D Hair Guide
+ * with 2-tier VRoid depth layering (full inner volume + sculpted outer framing locks).
+ * Deterministic via seeded PRNG; supports skipping `excludedIds` without shifting remaining seeds.
  */
 export function generateProceduralStrandsForGuide(
   guide: HairGuideConfig,
   params: ProceduralHairParams,
   ellipsoid: [number, number, number],
+  excludedIds?: ReadonlySet<string>,
 ): HairStrandData[] {
   if (!guide.visible || params.strandCount <= 0) return [];
   const rand = seededRandom(params.seed);
@@ -355,62 +367,162 @@ export function generateProceduralStrandsForGuide(
 
   for (let s = 0; s < count; s++) {
     const baseFrac = count === 1 ? 0.5 : s / (count - 1);
-    const jitterU = (rand() - 0.5) * (1 / Math.max(2, count)) * (1 - params.clumping * 0.7);
+    const jitterU = (rand() - 0.5) * (1 / Math.max(2, count)) * (1 - params.clumping * 0.65);
     const uFrac = Math.max(0.03, Math.min(0.97, baseFrac + jitterU));
 
-    // Stagger length & width subtly for organic spiky/layered anime silhouettes
-    const lenJitter = 0.84 + rand() * 0.28;
-    const widthJitter = 0.82 + rand() * 0.34;
+    // Advance PRNG deterministically BEFORE exclusion check so popped-out locks never shift siblings
+    const isOuterTier = s % 2 === 1 && count > 2 && guide.group !== "ahoge";
+    const lenJitter = isOuterTier ? 0.86 + rand() * 0.26 : 0.82 + rand() * 0.2;
+    const widthJitter = isOuterTier ? 0.72 + rand() * 0.34 : 0.94 + rand() * 0.24;
     const wavePhase = rand() * Math.PI * 2;
-    const layerRadialLift = (s % 2 === 0 ? 0.018 : 0.0) + (rand() - 0.5) * 0.015;
+    const layerJitter = (rand() - 0.5) * 0.016;
+    const twistJitter = (rand() - 0.5) * 14;
+
+    const strandId = `proc-${guide.id}-${s}`;
+    if (excludedIds?.has(strandId)) {
+      continue;
+    }
+
+    const layerRadialLift = (isOuterTier ? 0.036 : -0.008) + layerJitter;
+    const fanDir = (uFrac - 0.5) * 2; // -1..+1 lateral crown-part radiation
 
     const ptCount = 7;
     const pts: [number, number, number][] = [];
     for (let k = 0; k < ptCount; k++) {
       const t = k / (ptCount - 1);
-      // Scale tip length variation slightly
       const vEval = Math.min(1, t * lenJitter);
-      // Clump nearby roots gently around center uFrac when clumping > 0
-      const clumpedU = uFrac + (0.5 - uFrac) * params.clumping * 0.14 * (1 - t);
+      // Slight crown-part clumping near root & subtle separation toward tips
+      const clumpedU = uFrac + (0.5 - uFrac) * params.clumping * 0.16 * (1 - t);
       const p = evaluateGuideSurfacePoint(guide, clumpedU, vEval, ellipsoid, 1);
 
-      // Apply radial layering + smooth sine wave/curl laterally
       const az = Math.atan2(p.x, p.z);
       const tanX = Math.cos(az);
       const tanZ = -Math.sin(az);
       const wave =
         Math.sin(t * Math.PI * params.curlFrequency + wavePhase) * params.curlAmplitude * t;
+      const partSpread =
+        fanDir * (guide.group === "bangs" ? 0.022 : 0.014) * t * (1 - params.clumping * 0.5);
 
-      p.x += tanX * wave;
-      p.z += tanZ * wave;
+      p.x += tanX * (wave + partSpread);
+      p.z += tanZ * (wave + partSpread);
 
-      const radDir = new THREE.Vector3(p.x, Math.max(0, p.y) * 0.5, p.z).normalize();
-      p.addScaledVector(radDir, layerRadialLift * (0.3 + 0.7 * t));
+      const radDir = new THREE.Vector3(p.x, Math.max(0, p.y) * 0.45, p.z);
+      if (radDir.lengthSq() > 1e-6) {
+        radDir.normalize();
+        p.addScaledVector(radDir, layerRadialLift * (0.28 + 0.72 * t));
+      }
 
       if (guide.group !== "ahoge") {
-        projectPointOutsideScalp(p, ellipsoid, Math.max(0.025, guide.radialOffset * 0.6), p);
+        projectPointOutsideScalp(p, ellipsoid, Math.max(0.025, guide.radialOffset * 0.58), p);
       }
 
       pts.push([Number(p.x.toFixed(4)), Number(p.y.toFixed(4)), Number(p.z.toFixed(4))]);
     }
 
     out.push({
-      id: `proc-${guide.id}-${s}`,
+      id: strandId,
       name: `${guide.group.toUpperCase()} Lock ${s + 1}`,
       group: guide.group,
       source: "procedural",
       visible: true,
       mirrorX: guide.mirrorX,
-      crossSection: params.crossSection,
+      crossSection:
+        isOuterTier && params.crossSection === "crescent" ? "diamond" : params.crossSection,
       width: Number((params.width * widthJitter).toFixed(4)),
-      thickness: params.thickness,
-      taper: params.taper,
-      twistDeg: params.twistDeg + (rand() - 0.5) * 14,
+      thickness: isOuterTier ? Number((params.thickness * 0.92).toFixed(4)) : params.thickness,
+      taper: isOuterTier ? Math.min(1, params.taper + 0.04) : params.taper,
+      twistDeg: params.twistDeg + twistJitter,
       points: pts,
     });
   }
 
   return out;
+}
+
+/**
+ * Inserts a smooth Catmull-Rom midpoint into an editable strand's spline (up to 14 points).
+ */
+export function insertStrandControlPoint(
+  strand: HairStrandData,
+  afterIndex?: number,
+): HairStrandData {
+  if (strand.points.length >= 14 || strand.points.length < 2) return strand;
+  const vecs = strand.points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+
+  let splitIdx =
+    typeof afterIndex === "number" && afterIndex >= 0 && afterIndex < vecs.length - 1
+      ? afterIndex
+      : -1;
+  if (splitIdx < 0) {
+    let bestLen = -1;
+    for (let i = 0; i < vecs.length - 1; i++) {
+      const len = vecs[i]!.distanceToSquared(vecs[i + 1]!);
+      if (len > bestLen) {
+        bestLen = len;
+        splitIdx = i;
+      }
+    }
+  }
+  if (splitIdx < 0) splitIdx = 0;
+
+  const curve = new THREE.CatmullRomCurve3(vecs, false, "centripetal");
+  const uMid = (splitIdx + 0.5) / Math.max(1, vecs.length - 1);
+  const midPt = curve.getPoint(Math.max(0.01, Math.min(0.99, uMid)));
+
+  const nextPts = strand.points.map((p) => [...p] as [number, number, number]);
+  nextPts.splice(splitIdx + 1, 0, [
+    Number(midPt.x.toFixed(4)),
+    Number(midPt.y.toFixed(4)),
+    Number(midPt.z.toFixed(4)),
+  ]);
+  return { ...strand, points: nextPts };
+}
+
+/**
+ * Removes an interior control point from an editable strand while preserving root, tip, and at least 3 points.
+ */
+export function removeStrandControlPoint(
+  strand: HairStrandData,
+  pointIndex?: number,
+): HairStrandData {
+  if (strand.points.length <= 3) return strand;
+  let targetIdx =
+    typeof pointIndex === "number" ? pointIndex : Math.floor(strand.points.length / 2);
+  targetIdx = Math.max(1, Math.min(strand.points.length - 2, targetIdx));
+  const nextPts = strand.points.filter((_, idx) => idx !== targetIdx);
+  return { ...strand, points: nextPts };
+}
+
+/**
+ * Applies a Laplacian smoothing pass across interior spline control points while keeping the scalp root anchored.
+ */
+export function smoothStrandPoints(
+  strand: HairStrandData,
+  ellipsoid: [number, number, number],
+  strength = 0.45,
+): HairStrandData {
+  if (strand.points.length <= 2) return strand;
+  const k = Math.max(0.05, Math.min(0.95, strength));
+  const nextPts: [number, number, number][] = strand.points.map((p, idx) => {
+    if (idx === 0 || idx === strand.points.length - 1) {
+      return [p[0], p[1], p[2]];
+    }
+    const prev = strand.points[idx - 1]!;
+    const next = strand.points[idx + 1]!;
+    const avgX = (prev[0] + next[0]) * 0.5;
+    const avgY = (prev[1] + next[1]) * 0.5;
+    const avgZ = (prev[2] + next[2]) * 0.5;
+    const v = new THREE.Vector3(
+      p[0] + (avgX - p[0]) * k,
+      p[1] + (avgY - p[1]) * k,
+      p[2] + (avgZ - p[2]) * k,
+    );
+    if (strand.group !== "ahoge") {
+      projectPointOutsideScalp(v, ellipsoid, 0.03, v);
+    }
+    return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))];
+  });
+  return { ...strand, points: nextPts };
 }
 
 /**

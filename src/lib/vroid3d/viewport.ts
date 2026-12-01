@@ -2,11 +2,12 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { CameraPresetId } from "./projectState";
 
-export type ViewportInteractionMode = "orbit" | "draw-hair" | "edit-hair";
+export type ViewportInteractionMode = "orbit" | "select-edit" | "draw-brush" | "guide-sculpt";
 
 export interface ViewportPointerHandlers {
   onPointerDown?: (ndc: THREE.Vector2, event: PointerEvent) => boolean;
   onPointerMove?: (ndc: THREE.Vector2, event: PointerEvent) => void;
+  onPointerHover?: (ndc: THREE.Vector2, event: PointerEvent) => void;
   onPointerUp?: (ndc: THREE.Vector2, event: PointerEvent) => void;
 }
 
@@ -155,6 +156,7 @@ export class VroidViewportController {
     this.renderer.domElement.addEventListener("pointerdown", this.handlePointerDown, true);
     this.renderer.domElement.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("pointercancel", this.handlePointerUp);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -186,9 +188,14 @@ export class VroidViewportController {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (!this.activePointerCapture && this.interactionMode === "orbit") return;
     const ndc = this.computeNdc(event);
-    this.pointerHandlers.onPointerMove?.(ndc, event);
+    if (this.activePointerCapture) {
+      this.pointerHandlers.onPointerMove?.(ndc, event);
+      return;
+    }
+    if (this.interactionMode !== "orbit") {
+      this.pointerHandlers.onPointerHover?.(ndc, event);
+    }
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
@@ -199,13 +206,21 @@ export class VroidViewportController {
     this.controls.enabled = true;
   };
 
+  public setCursor(cursor: string): void {
+    this.renderer.domElement.style.cursor = cursor;
+  }
+
   public setInteractionMode(mode: ViewportInteractionMode): void {
     this.interactionMode = mode;
     if (!this.activePointerCapture) {
       this.controls.enabled = true;
     }
     this.renderer.domElement.style.cursor =
-      mode === "draw-hair" ? "crosshair" : mode === "edit-hair" ? "pointer" : "grab";
+      mode === "draw-brush"
+        ? "crosshair"
+        : mode === "select-edit" || mode === "guide-sculpt"
+          ? "default"
+          : "grab";
   }
 
   public setPointerHandlers(handlers: ViewportPointerHandlers): void {
@@ -367,8 +382,9 @@ export class VroidViewportController {
     this.lastTimeMs = now;
 
     if (this.cameraGoal) {
-      this.camera.position.lerp(this.cameraGoal.position, 0.14);
-      this.controls.target.lerp(this.cameraGoal.target, 0.14);
+      const lerpAlpha = Math.min(0.55, Math.max(0.16, 1 - Math.exp(-10 * dt)));
+      this.camera.position.lerp(this.cameraGoal.position, lerpAlpha);
+      this.controls.target.lerp(this.cameraGoal.target, lerpAlpha);
       if (
         this.camera.position.distanceToSquared(this.cameraGoal.position) < 1e-5 &&
         this.controls.target.distanceToSquared(this.cameraGoal.target) < 1e-5
@@ -390,6 +406,7 @@ export class VroidViewportController {
     this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown, true);
     this.renderer.domElement.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
+    window.removeEventListener("pointercancel", this.handlePointerUp);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     if (this.skeletonHelper) {
