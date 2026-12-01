@@ -2,6 +2,14 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { CameraPresetId } from "./projectState";
 
+export type ViewportInteractionMode = "orbit" | "draw-hair" | "edit-hair";
+
+export interface ViewportPointerHandlers {
+  onPointerDown?: (ndc: THREE.Vector2, event: PointerEvent) => boolean;
+  onPointerMove?: (ndc: THREE.Vector2, event: PointerEvent) => void;
+  onPointerUp?: (ndc: THREE.Vector2, event: PointerEvent) => void;
+}
+
 interface CameraGoal {
   position: THREE.Vector3;
   target: THREE.Vector3;
@@ -33,8 +41,15 @@ export class VroidViewportController {
   private wireframeEnabled = false;
   private cameraGoal: CameraGoal | null = null;
   private rafId = 0;
+  private lastTimeMs = 0;
+  private startTimeMs = 0;
+  private frameCallback: ((dt: number, elapsedSec: number) => void) | null = null;
+  private interactionMode: ViewportInteractionMode = "orbit";
+  private pointerHandlers: ViewportPointerHandlers = {};
+  private activePointerCapture = false;
   private resizeObserver: ResizeObserver;
   private disposed = false;
+  private readonly ndcTmp = new THREE.Vector2();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -72,7 +87,7 @@ export class VroidViewportController {
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 0.28;
     this.controls.maxDistance = 8.0;
-    this.controls.maxPolarAngle = Math.PI * 0.53;
+    this.controls.maxPolarAngle = Math.PI * 0.56;
     this.controls.target.set(0, 0.96, 0);
     this.controls.addEventListener("start", () => {
       // Cancel preset lerp immediately when the user orbits manually
@@ -137,10 +152,80 @@ export class VroidViewportController {
     this.characterRoot.add(this.hairGroup, this.outfitGroup, this.accessoryGroup);
     this.scene.add(this.characterRoot);
 
+    this.renderer.domElement.addEventListener("pointerdown", this.handlePointerDown, true);
+    this.renderer.domElement.addEventListener("pointermove", this.handlePointerMove);
+    window.addEventListener("pointerup", this.handlePointerUp);
+
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
+    const now = performance.now();
+    this.startTimeMs = now;
+    this.lastTimeMs = now;
     this.animate();
+  }
+
+  private computeNdc(event: PointerEvent): THREE.Vector2 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const y = -(((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    return this.ndcTmp.set(x, y);
+  }
+
+  private handlePointerDown = (event: PointerEvent): void => {
+    if (this.interactionMode === "orbit" || event.button !== 0 || event.altKey) {
+      return;
+    }
+    const ndc = this.computeNdc(event);
+    const captured = this.pointerHandlers.onPointerDown?.(ndc, event) ?? false;
+    if (captured) {
+      this.activePointerCapture = true;
+      this.controls.enabled = false;
+      event.stopPropagation();
+    }
+  };
+
+  private handlePointerMove = (event: PointerEvent): void => {
+    if (!this.activePointerCapture && this.interactionMode === "orbit") return;
+    const ndc = this.computeNdc(event);
+    this.pointerHandlers.onPointerMove?.(ndc, event);
+  };
+
+  private handlePointerUp = (event: PointerEvent): void => {
+    if (!this.activePointerCapture) return;
+    const ndc = this.computeNdc(event);
+    this.pointerHandlers.onPointerUp?.(ndc, event);
+    this.activePointerCapture = false;
+    this.controls.enabled = true;
+  };
+
+  public setInteractionMode(mode: ViewportInteractionMode): void {
+    this.interactionMode = mode;
+    if (!this.activePointerCapture) {
+      this.controls.enabled = true;
+    }
+    this.renderer.domElement.style.cursor =
+      mode === "draw-hair" ? "crosshair" : mode === "edit-hair" ? "pointer" : "grab";
+  }
+
+  public setPointerHandlers(handlers: ViewportPointerHandlers): void {
+    this.pointerHandlers = handlers;
+  }
+
+  public setFrameCallback(cb: ((dt: number, elapsedSec: number) => void) | null): void {
+    this.frameCallback = cb;
+  }
+
+  /** Returns extruded hair strand meshes inside `hairGroup` (reusable hook for Phase 3 shader/export). */
+  public getHairMeshes(): THREE.Mesh[] {
+    const out: THREE.Mesh[] = [];
+    this.hairGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.userData?.kind === "hair-strand") {
+        out.push(m);
+      }
+    });
+    return out;
   }
 
   public getMaxAnisotropy(): number {
@@ -163,7 +248,6 @@ export class VroidViewportController {
     this.activeModelRoot = modelRoot;
     this.characterRoot.add(modelRoot);
 
-    // Re-apply current wireframe / skeleton overlays to the newly loaded model
     this.setWireframe(this.wireframeEnabled);
     if (this.showSkeleton) {
       this.rebuildSkeletonHelper();
@@ -212,7 +296,7 @@ export class VroidViewportController {
     });
   }
 
-  /** Smoothly eases (or immediately snaps) the camera to the Full Body or Head/Face preset. */
+  /** Smoothly eases (or immediately snaps) the camera to Full Body, Head/Face, or Head/Hair preset. */
   public setCameraPreset(preset: CameraPresetId, instant = false): void {
     const targetPos = new THREE.Vector3(0, 0.96, 0);
     const camPos = new THREE.Vector3(0, 1.08, 3.05);
@@ -228,22 +312,23 @@ export class VroidViewportController {
         targetPos.set(center.x, box.min.y + h * 0.5, center.z);
         camPos.set(center.x, box.min.y + h * 0.53, center.z + h * 2.08);
       } else {
-        // Locate Head bone dynamically so Head/Face framing stays dead-center even after Height/Leg sliders move!
         let headBone: THREE.Bone | null = null;
         this.activeModelRoot.traverse((o) => {
           if ((o as THREE.Bone).isBone && !headBone && /head$/i.test(o.name)) {
             headBone = o as THREE.Bone;
           }
         });
+        const distMul = preset === "head-hair" ? 0.42 : 0.31;
+        const liftBias = preset === "head-hair" ? 0.13 : 0.11;
         if (headBone) {
           const hp = (headBone as THREE.Bone).getWorldPosition(new THREE.Vector3());
-          const headCenterY = hp.y + Math.min(0.11, h * 0.055);
-          targetPos.set(hp.x, headCenterY, hp.z + 0.03);
-          camPos.set(hp.x, headCenterY + 0.015, hp.z + Math.max(0.46, h * 0.31));
+          const headCenterY = hp.y + Math.min(liftBias, h * 0.065);
+          targetPos.set(hp.x, headCenterY, hp.z + 0.02);
+          camPos.set(hp.x, headCenterY + 0.03, hp.z + Math.max(0.46, h * distMul));
         } else {
-          const headY = box.max.y - h * 0.09;
+          const headY = box.max.y - h * (preset === "head-hair" ? 0.08 : 0.09);
           targetPos.set(center.x, headY, center.z + 0.02);
-          camPos.set(center.x, headY + 0.015, center.z + Math.max(0.48, h * 0.32));
+          camPos.set(center.x, headY + 0.03, center.z + Math.max(0.48, h * distMul));
         }
       }
     }
@@ -276,6 +361,11 @@ export class VroidViewportController {
     if (this.disposed) return;
     this.rafId = window.requestAnimationFrame(this.animate);
 
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimeMs) / 1000));
+    const elapsedSec = (now - this.startTimeMs) / 1000;
+    this.lastTimeMs = now;
+
     if (this.cameraGoal) {
       this.camera.position.lerp(this.cameraGoal.position, 0.14);
       this.controls.target.lerp(this.cameraGoal.target, 0.14);
@@ -290,12 +380,16 @@ export class VroidViewportController {
     }
 
     this.controls.update();
+    this.frameCallback?.(dt, elapsedSec);
     this.renderer.render(this.scene, this.camera);
   };
 
   public dispose(): void {
     this.disposed = true;
     window.cancelAnimationFrame(this.rafId);
+    this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown, true);
+    this.renderer.domElement.removeEventListener("pointermove", this.handlePointerMove);
+    window.removeEventListener("pointerup", this.handlePointerUp);
     this.resizeObserver.disconnect();
     this.controls.dispose();
     if (this.skeletonHelper) {

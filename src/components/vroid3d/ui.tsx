@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
 import {
   ArrowDown,
   ArrowUp,
@@ -14,9 +15,15 @@ import {
   ImagePlus,
   Info,
   Layers,
+  MousePointer2,
+  Move,
   Palette,
+  Pause,
+  Pencil,
+  Play,
   Plus,
   RotateCcw,
+  Scissors,
   Sliders,
   Smile,
   Sparkles,
@@ -35,6 +42,7 @@ import {
 import { getFile, putFile } from "@/lib/file-store";
 import {
   applyUvMappingMode,
+  findHeadBoneIndex,
   loadAndInspectModel,
   renderUvWireframePreview,
   type BoneTreeNode,
@@ -43,6 +51,7 @@ import {
 import {
   applyBodySliders,
   applyFaceMorphs,
+  applyHeadTestRotation,
   createRigAndMorphController,
   type RigAndMorphController,
 } from "@/lib/vroid3d/rigAndMorphs";
@@ -71,7 +80,45 @@ import {
   type UvCalibrationState,
   type UvMappingMode,
 } from "@/lib/vroid3d/projectState";
-import { VroidViewportController } from "@/lib/vroid3d/viewport";
+import { VroidViewportController, type ViewportInteractionMode } from "@/lib/vroid3d/viewport";
+import {
+  buildGuideVisualGroup,
+  computeHeadScalpFrame,
+  createFittedScalpCapGeometry,
+  HAIR_GROUP_COLORS,
+  projectPointOutsideScalp,
+  syncHairGroupToHead,
+  type HairGroupId,
+  type HeadScalpFrame,
+} from "@/lib/vroid3d/hairGuides";
+import {
+  buildStrandGeometry,
+  convertProceduralToEditableStrands,
+  generateProceduralStrandsForGuide,
+  refineDrawnStrokeToStrand,
+  type HairCrossSection,
+  type HairStrandData,
+} from "@/lib/vroid3d/hairSplineEngine";
+import { HairMaterialController } from "@/lib/vroid3d/hairMaterials";
+import {
+  computeHeadTestRotation,
+  HairPhysicsSimulator,
+  type HairPhysicsChainTarget,
+} from "@/lib/vroid3d/hairPhysics";
+import {
+  applyHairPresetToState,
+  BUILTIN_HAIR_PRESETS,
+  createUserPresetFromState,
+  deleteSavedHairPreset,
+  exportHairPresetJson,
+  loadSavedHairPresets,
+  parseHairPresetJson,
+  renameSavedHairPreset,
+  saveHairPresets,
+  type HairProjectState,
+  type HairShapePreset,
+} from "@/lib/vroid3d/hairPresets";
+import { HairLeftSidebar, HairRightSidebar, type HairLeftTab } from "./hairUi";
 
 export interface Character3DStudioProps {
   elementCount?: number;
@@ -211,6 +258,19 @@ function BoneTreeList({ nodes }: { nodes: BoneTreeNode[] }) {
   );
 }
 
+function vpSetWireframeOnHair(group: THREE.Group, enabled: boolean) {
+  group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.material) return;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      if ("wireframe" in mat) {
+        (mat as THREE.MeshStandardMaterial).wireframe = enabled;
+      }
+    }
+  });
+}
+
 export function Character3DStudio({
   elementCount = 0,
   onGoTab,
@@ -219,9 +279,27 @@ export function Character3DStudio({
   const [project, setProject] = useState<CharacterProjectState>(() =>
     createDefaultProjectState(DEFAULT_SHONEN_MODEL),
   );
+  const [workspaceMode, setWorkspaceMode] = useState<"body-face" | "hair">("body-face");
   const [customModels, setCustomModels] = useState<CustomBaseModel[]>(() => loadBaseModels());
   const [leftTab, setLeftTab] = useState<LeftTab>("decals");
+  const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("strands");
+  const [interactionMode, setInteractionMode] = useState<ViewportInteractionMode>("orbit");
   const [selectedDecalId, setSelectedDecalId] = useState<string>("decal-eyes");
+  const [selectedStrandId, setSelectedStrandId] = useState<string | null>(null);
+  const [userHairPresets, setUserHairPresets] = useState<HairShapePreset[]>(() =>
+    loadSavedHairPresets(),
+  );
+  const [drawBrush, setDrawBrush] = useState<{
+    width: number;
+    thickness: number;
+    mirrorX: boolean;
+    crossSection: HairCrossSection;
+  }>({
+    width: 0.16,
+    thickness: 0.075,
+    mirrorX: true,
+    crossSection: "diamond",
+  });
   const [showUvOverlay, setShowUvOverlay] = useState<boolean>(false);
   const [uvOverlayTexture, setUvOverlayTexture] = useState<boolean>(true);
   const [uvOverlayWire, setUvOverlayWire] = useState<boolean>(true);
@@ -245,6 +323,31 @@ export function Character3DStudio({
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const viewportCtrlRef = useRef<VroidViewportController | null>(null);
   const compositorRef = useRef<FaceDecalCompositor | null>(null);
+  const hairMatCtrlRef = useRef<HairMaterialController | null>(null);
+  const hairPhysicsRef = useRef<HairPhysicsSimulator>(new HairPhysicsSimulator());
+  const scalpFrameRef = useRef<HeadScalpFrame | null>(null);
+  const scalpCapMeshRef = useRef<THREE.Mesh | null>(null);
+  const hairStrandsGroupRef = useRef<THREE.Group | null>(null);
+  const hairGuidesGroupRef = useRef<THREE.Group | null>(null);
+  const strandHandlesGroupRef = useRef<THREE.Group | null>(null);
+  const drawPreviewLineRef = useRef<THREE.Line | null>(null);
+  const dragSessionRef = useRef<
+    | { kind: "draw"; points: THREE.Vector3[] }
+    | {
+        kind: "guide-handle";
+        guideId: string;
+        pointIndex: number;
+        plane: THREE.Plane;
+      }
+    | {
+        kind: "strand-handle";
+        strandId: string;
+        pointIndex: number;
+        plane: THREE.Plane;
+      }
+    | null
+  >(null);
+
   const inspectedRef = useRef<InspectedModelHandle | null>(null);
   const rigCtrlRef = useRef<RigAndMorphController | null>(null);
   const miniUvCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -256,6 +359,12 @@ export function Character3DStudio({
 
   const projectRef = useRef<CharacterProjectState>(project);
   projectRef.current = project;
+  const workspaceModeRef = useRef<"body-face" | "hair">(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
+  const selectedStrandIdRef = useRef<string | null>(selectedStrandId);
+  selectedStrandIdRef.current = selectedStrandId;
+  const drawBrushRef = useRef(drawBrush);
+  drawBrushRef.current = drawBrush;
 
   const redrawUvPreviews = useCallback(() => {
     const handle = inspectedRef.current;
@@ -299,29 +408,338 @@ export function Character3DStudio({
     [redrawUvPreviews],
   );
 
-  // 1. Mount Three.js Viewport + 2048x2048 Compositor once
+  // 1. Mount Three.js Viewport + 2048x2048 Compositor + Phase 2 Hair Controllers once
   useEffect(() => {
     const host = viewportHostRef.current;
     if (!host) return;
     const vp = new VroidViewportController(host);
     const comp = new FaceDecalCompositor(vp.getMaxAnisotropy());
+    const hairMat = new HairMaterialController(vp.getMaxAnisotropy());
     comp.setOnImageLoaded(() => {
       recompositeTexture(projectRef.current);
     });
+    hairMat.setOnImageLoaded(() => {
+      hairMat.updateCalibration(projectRef.current.hair.calibration);
+    });
+
+    const strandsGroup = new THREE.Group();
+    strandsGroup.name = "hairStrands";
+    const guidesGroup = new THREE.Group();
+    guidesGroup.name = "hairGuidesRoot";
+    const handlesGroup = new THREE.Group();
+    handlesGroup.name = "strandHandlesRoot";
+
+    const drawGeo = new THREE.BufferGeometry();
+    const drawMat = new THREE.LineBasicMaterial({
+      color: 0x22d3ee,
+      depthTest: false,
+    });
+    const drawLine = new THREE.Line(drawGeo, drawMat);
+    drawLine.visible = false;
+    drawLine.renderOrder = 40;
+
+    vp.hairGroup.add(strandsGroup, guidesGroup, handlesGroup, drawLine);
+
+    hairStrandsGroupRef.current = strandsGroup;
+    hairGuidesGroupRef.current = guidesGroup;
+    strandHandlesGroupRef.current = handlesGroup;
+    drawPreviewLineRef.current = drawLine;
     viewportCtrlRef.current = vp;
     compositorRef.current = comp;
+    hairMatCtrlRef.current = hairMat;
+
+    const testDeltaQuat = new THREE.Quaternion();
+    const identityQuat = new THREE.Quaternion();
+    const raycaster = new THREE.Raycaster();
+    const worldPt = new THREE.Vector3();
+    const localPt = new THREE.Vector3();
+
+    const disposeObjectTree = (obj: THREE.Object3D) => {
+      obj.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        if (
+          m.material &&
+          m.material !== hairMat.strandMaterial &&
+          m.material !== hairMat.scalpCapMaterial
+        ) {
+          if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
+          else m.material.dispose();
+        }
+      });
+    };
+
+    const raycastDrawPointLocal = (ndc: THREE.Vector2): THREE.Vector3 | null => {
+      const frame = scalpFrameRef.current;
+      if (!frame) return null;
+      raycaster.setFromCamera(ndc, vp.camera);
+
+      // Priority 1: Visible/active Guide Cage surfaces for the active hair group
+      const activeGroup = projectRef.current.hair.activeGroup;
+      const guideTargets: THREE.Object3D[] = [];
+      guidesGroup.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && o.userData?.kind === "guide-surface") {
+          guideTargets.push(o);
+        }
+      });
+      const prioritized = guideTargets.filter((o) => {
+        const g = projectRef.current.hair.guides.find((gd) => gd.id === o.userData?.guideId);
+        return g?.group === activeGroup;
+      });
+      const hitsGuide = raycaster.intersectObjects(
+        prioritized.length > 0 ? prioritized : guideTargets,
+        false,
+      );
+      if (hitsGuide[0]) {
+        worldPt.copy(hitsGuide[0].point);
+        return vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+      }
+
+      // Priority 2: Character mesh head fallback or mathematical scalp sphere around head
+      const primMesh = inspectedRef.current?.primaryMesh;
+      if (primMesh) {
+        const meshHits = raycaster.intersectObject(primMesh, false);
+        if (meshHits[0]) {
+          worldPt.copy(meshHits[0].point);
+          const lp = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+          projectPointOutsideScalp(lp, frame.ellipsoid, 0.06, lp);
+          return lp;
+        }
+      }
+
+      // Priority 3: Mathematical sphere at hairGroup origin with radius 1.15 * unitRadius
+      const worldCenter = new THREE.Vector3();
+      vp.hairGroup.getWorldPosition(worldCenter);
+      const sphere = new THREE.Sphere(worldCenter, frame.unitRadius * 1.18);
+      if (raycaster.ray.intersectSphere(sphere, worldPt)) {
+        const lp = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+        projectPointOutsideScalp(lp, frame.ellipsoid, 0.06, lp);
+        return lp;
+      }
+      return null;
+    };
+
+    vp.setPointerHandlers({
+      onPointerDown: (ndc) => {
+        const mode =
+          workspaceModeRef.current === "hair" ? vp.renderer.domElement.style.cursor : "grab";
+        raycaster.setFromCamera(ndc, vp.camera);
+
+        if (mode === "pointer") {
+          // Check Strand Handles & Guide Handles in Edit Points mode
+          const handleObjs: THREE.Object3D[] = [];
+          handlesGroup.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh) handleObjs.push(o);
+          });
+          guidesGroup.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh && o.userData?.kind === "guide-handle") {
+              handleObjs.push(o);
+            }
+          });
+          const hits = raycaster.intersectObjects(handleObjs, false);
+          if (hits[0]) {
+            const hit = hits[0];
+            const camDir = new THREE.Vector3();
+            vp.camera.getWorldDirection(camDir);
+            const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
+            const ud = hit.object.userData;
+            if (ud?.kind === "guide-handle") {
+              dragSessionRef.current = {
+                kind: "guide-handle",
+                guideId: ud.guideId as string,
+                pointIndex: ud.pointIndex as number,
+                plane,
+              };
+              return true;
+            }
+            if (ud?.kind === "strand-handle") {
+              dragSessionRef.current = {
+                kind: "strand-handle",
+                strandId: ud.strandId as string,
+                pointIndex: ud.pointIndex as number,
+                plane,
+              };
+              return true;
+            }
+          }
+          return false;
+        }
+
+        if (mode === "crosshair") {
+          const pt = raycastDrawPointLocal(ndc);
+          if (!pt) return false;
+          dragSessionRef.current = { kind: "draw", points: [pt] };
+          drawLine.geometry.setFromPoints([pt, pt.clone().addScalar(0.001)]);
+          drawLine.visible = true;
+          return true;
+        }
+        return false;
+      },
+
+      onPointerMove: (ndc) => {
+        const session = dragSessionRef.current;
+        if (!session) return;
+
+        if (session.kind === "draw") {
+          const pt = raycastDrawPointLocal(ndc);
+          if (!pt) return;
+          const last = session.points[session.points.length - 1];
+          if (!last || pt.distanceTo(last) > 0.03) {
+            session.points.push(pt);
+            drawLine.geometry.setFromPoints(session.points);
+          }
+          return;
+        }
+
+        raycaster.setFromCamera(ndc, vp.camera);
+        if (!raycaster.ray.intersectPlane(session.plane, worldPt)) return;
+        const nextLocal = vp.hairGroup.worldToLocal(localPt.copy(worldPt)).clone();
+        const frame = scalpFrameRef.current;
+        if (frame && projectRef.current.hair.activeGroup !== "ahoge") {
+          projectPointOutsideScalp(nextLocal, frame.ellipsoid, 0.03, nextLocal);
+        }
+
+        if (session.kind === "guide-handle") {
+          setProject((prev) => ({
+            ...prev,
+            hair: {
+              ...prev.hair,
+              guides: prev.hair.guides.map((g) => {
+                if (g.id !== session.guideId) return g;
+                const nextPts = g.controlPoints.map((cp, idx) =>
+                  idx === session.pointIndex
+                    ? {
+                        ...cp,
+                        pos: [
+                          Number(nextLocal.x.toFixed(4)),
+                          Number(nextLocal.y.toFixed(4)),
+                          Number(nextLocal.z.toFixed(4)),
+                        ] as [number, number, number],
+                      }
+                    : cp,
+                );
+                return { ...g, controlPoints: nextPts };
+              }),
+            },
+          }));
+        } else if (session.kind === "strand-handle") {
+          setProject((prev) => ({
+            ...prev,
+            hair: {
+              ...prev.hair,
+              editableStrands: prev.hair.editableStrands.map((st) => {
+                if (st.id !== session.strandId) return st;
+                const nextPts = st.points.map((p, idx) =>
+                  idx === session.pointIndex
+                    ? ([
+                        Number(nextLocal.x.toFixed(4)),
+                        Number(nextLocal.y.toFixed(4)),
+                        Number(nextLocal.z.toFixed(4)),
+                      ] as [number, number, number])
+                    : p,
+                );
+                return { ...st, points: nextPts };
+              }),
+            },
+          }));
+        }
+      },
+
+      onPointerUp: () => {
+        const session = dragSessionRef.current;
+        dragSessionRef.current = null;
+        if (!session) return;
+
+        if (session.kind === "draw") {
+          drawLine.visible = false;
+          const frame = scalpFrameRef.current;
+          if (!frame || session.points.length < 2) return;
+          const curHair = projectRef.current.hair;
+          const guide = curHair.guides.find((g) => g.group === curHair.activeGroup);
+          const brush = drawBrushRef.current;
+          const newStrand = refineDrawnStrokeToStrand(
+            session.points,
+            curHair.activeGroup,
+            frame.ellipsoid,
+            {
+              mirrorX: brush.mirrorX,
+              width: brush.width,
+              thickness: brush.thickness,
+              crossSection: brush.crossSection,
+              radialOffset: guide?.radialOffset ?? 0.06,
+            },
+          );
+          if (newStrand) {
+            setProject((prev) => ({
+              ...prev,
+              hair: {
+                ...prev.hair,
+                editableStrands: [...prev.hair.editableStrands, newStrand],
+              },
+            }));
+            setSelectedStrandId(newStrand.id);
+          }
+        }
+      },
+    });
+
+    vp.setFrameCallback((dt, elapsedSec) => {
+      const frame = scalpFrameRef.current;
+      const rigCtrl = rigCtrlRef.current;
+      const st = projectRef.current;
+      if (!frame || !rigCtrl) return;
+
+      // Apply manual Yaw/Pitch + Head Motion Test loop relative to bind pose
+      const phys = st.hair.physics;
+      const hasHeadTest =
+        phys.headMotionMode !== "still" ||
+        Math.abs(phys.manualHeadYawDeg) > 0.1 ||
+        Math.abs(phys.manualHeadPitchDeg) > 0.1;
+
+      if (hasHeadTest) {
+        computeHeadTestRotation(phys, elapsedSec, testDeltaQuat);
+        applyHeadTestRotation(rigCtrl, testDeltaQuat);
+      } else {
+        applyHeadTestRotation(rigCtrl, identityQuat);
+      }
+
+      // Sync hairGroup to head bone live world transform
+      syncHairGroupToHead(vp.hairGroup, frame, st.faceMorphs.headWidth);
+
+      // Step real-time Verlet spring/wind physics when not editing drag handles
+      if (!dragSessionRef.current) {
+        hairPhysicsRef.current.step(
+          dt,
+          elapsedSec,
+          phys,
+          vp.hairGroup.position,
+          vp.hairGroup.quaternion,
+          frame.ellipsoid,
+        );
+      }
+    });
+
+    const physSim = hairPhysicsRef.current;
 
     return () => {
+      vp.setFrameCallback(null);
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
       }
+      disposeObjectTree(vp.hairGroup);
+      physSim.syncChains([]);
       comp.dispose();
+      hairMat.dispose();
+      drawGeo.dispose();
+      drawMat.dispose();
       vp.dispose();
       compositorRef.current = null;
+      hairMatCtrlRef.current = null;
       viewportCtrlRef.current = null;
       inspectedRef.current = null;
       rigCtrlRef.current = null;
+      scalpFrameRef.current = null;
     };
   }, [recompositeTexture]);
 
@@ -352,14 +770,38 @@ export function Character3DStudio({
         inspectedRef.current = handle;
         rigCtrlRef.current = rigCtrl;
 
+        // Build head-anchored scalp frame for Phase 2 Hair Studio
+        const headBone =
+          handle.primaryMesh && (handle.primaryMesh as THREE.SkinnedMesh).isSkinnedMesh
+            ? findHeadBoneIndex(handle.primaryMesh as THREE.SkinnedMesh).bone
+            : null;
+        const scalpFrame = computeHeadScalpFrame(handle.diagnostics, headBone, handle.root);
+        scalpFrameRef.current = scalpFrame;
+
         const vp = viewportCtrlRef.current;
         const comp = compositorRef.current;
+        const hairMat = hairMatCtrlRef.current;
         if (vp && comp) {
           comp.attachToModel(handle);
           vp.setCharacterModel(handle.root);
           applyBodySliders(rigCtrl, projectRef.current.bodySliders);
           applyFaceMorphs(rigCtrl, projectRef.current.faceMorphs);
+          syncHairGroupToHead(vp.hairGroup, scalpFrame, projectRef.current.faceMorphs.headWidth);
           vp.setCameraPreset(projectRef.current.cameraPreset, true);
+
+          if (hairMat && scalpCapMeshRef.current) {
+            vp.hairGroup.remove(scalpCapMeshRef.current);
+            scalpCapMeshRef.current.geometry.dispose();
+            scalpCapMeshRef.current = null;
+          }
+          if (hairMat) {
+            const capGeo = createFittedScalpCapGeometry(scalpFrame.ellipsoid);
+            const capMesh = new THREE.Mesh(capGeo, hairMat.scalpCapMaterial);
+            capMesh.name = "hairScalpCap";
+            capMesh.visible = projectRef.current.hair.showScalpCap;
+            vp.hairGroup.add(capMesh);
+            scalpCapMeshRef.current = capMesh;
+          }
         }
 
         // Auto-apply recommended UV calibration (Face Atlas for fragmented AI meshes, Original for clean UVs)
@@ -446,6 +888,144 @@ export function Character3DStudio({
   useEffect(() => {
     viewportCtrlRef.current?.setShowSkeleton(showSkeleton);
   }, [showSkeleton, modelVersion]);
+
+  // 8. Phase 2: Sync Hair Material Textures + Color Calibration
+  useEffect(() => {
+    hairMatCtrlRef.current?.updateCalibration(project.hair.calibration);
+  }, [project.hair.calibration, modelVersion]);
+
+  // 9. Phase 2: Sync Hair Interaction Mode cleanly with OrbitControls
+  useEffect(() => {
+    const vp = viewportCtrlRef.current;
+    if (!vp) return;
+    vp.setInteractionMode(workspaceMode === "hair" ? interactionMode : "orbit");
+  }, [workspaceMode, interactionMode]);
+
+  // 10. Phase 2: Rebuild 3D Hair Strands, Scalp Cap, Guide Wireframes, & Edit Handles
+  useEffect(() => {
+    const strandsGroup = hairStrandsGroupRef.current;
+    const guidesGroup = hairGuidesGroupRef.current;
+    const handlesGroup = strandHandlesGroupRef.current;
+    const hairMat = hairMatCtrlRef.current;
+    const frame = scalpFrameRef.current;
+    if (!strandsGroup || !guidesGroup || !handlesGroup || !hairMat || !frame) return;
+
+    const clearGroup = (g: THREE.Group) => {
+      while (g.children.length > 0) {
+        const ch = g.children[0]!;
+        g.remove(ch);
+        ch.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.geometry) m.geometry.dispose();
+          if (
+            m.material &&
+            m.material !== hairMat.strandMaterial &&
+            m.material !== hairMat.scalpCapMaterial
+          ) {
+            if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
+            else m.material.dispose();
+          }
+        });
+      }
+    };
+
+    clearGroup(strandsGroup);
+    clearGroup(guidesGroup);
+    clearGroup(handlesGroup);
+
+    if (scalpCapMeshRef.current) {
+      scalpCapMeshRef.current.visible = project.hair.showScalpCap;
+    }
+
+    // Collect Procedural Strands + Editable/Drawn Strands across visible guides
+    const allStrands: HairStrandData[] = [];
+    for (const guide of project.hair.guides) {
+      if (!guide.visible) continue;
+      const procParams = project.hair.proceduralByGroup[guide.group];
+      const generated = generateProceduralStrandsForGuide(guide, procParams, frame.ellipsoid);
+      allStrands.push(...generated);
+    }
+    for (const custom of project.hair.editableStrands) {
+      if (custom.visible) allStrands.push(custom);
+    }
+
+    const physicsTargets: HairPhysicsChainTarget[] = [];
+    for (const strand of allStrands) {
+      const sides: (1 | -1)[] = strand.mirrorX ? [1, -1] : [1];
+      for (const side of sides) {
+        const geo = buildStrandGeometry(strand, side, undefined, 16);
+        const mesh = new THREE.Mesh(geo, hairMat.strandMaterial);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData = {
+          kind: "hair-strand",
+          strandId: strand.id,
+          group: strand.group,
+          mirrorSign: side,
+        };
+        strandsGroup.add(mesh);
+        physicsTargets.push({ mesh, strand, mirrorSign: side });
+      }
+    }
+
+    hairPhysicsRef.current.syncChains(physicsTargets);
+
+    // Build Guide Visuals + Guide Cage Surfaces (for Draw Stroke projection & Edit Points)
+    const activeGuide =
+      project.hair.guides.find((g) => g.group === project.hair.activeGroup) ??
+      project.hair.guides[0] ??
+      null;
+    const isEditMode = workspaceMode === "hair" && interactionMode === "edit-hair";
+    const showVisualGuides = workspaceMode === "hair" && project.hair.showGuides;
+
+    const visualGuides = buildGuideVisualGroup(
+      project.hair.guides,
+      activeGuide?.id ?? null,
+      frame.ellipsoid,
+      showVisualGuides,
+      isEditMode,
+    );
+    guidesGroup.add(visualGuides);
+
+    // Build Draggable Control Handles for the selected editable strand in Edit Points mode
+    if (isEditMode && selectedStrandId) {
+      const sel = project.hair.editableStrands.find((s) => s.id === selectedStrandId);
+      if (sel) {
+        const hGeo = new THREE.SphereGeometry(0.052, 10, 8);
+        const color = new THREE.Color(HAIR_GROUP_COLORS[sel.group]);
+        sel.points.forEach((pt, pointIndex) => {
+          const hMat = new THREE.MeshBasicMaterial({
+            color: pointIndex === 0 ? 0xffffff : color,
+            depthTest: false,
+          });
+          const sphere = new THREE.Mesh(hGeo, hMat);
+          sphere.position.set(pt[0], pt[1], pt[2]);
+          sphere.renderOrder = 35;
+          sphere.userData = {
+            kind: "strand-handle",
+            strandId: sel.id,
+            pointIndex,
+          };
+          handlesGroup.add(sphere);
+        });
+      }
+    }
+
+    // Re-sync wireframe state onto newly built hair meshes if Wire is active
+    vpSetWireframeOnHair(strandsGroup, showWireframe);
+  }, [
+    project.hair.guides,
+    project.hair.proceduralByGroup,
+    project.hair.editableStrands,
+    project.hair.showGuides,
+    project.hair.showScalpCap,
+    project.hair.activeGroup,
+    workspaceMode,
+    interactionMode,
+    selectedStrandId,
+    showWireframe,
+    modelVersion,
+  ]);
 
   const diagnostics = inspectedRef.current?.diagnostics ?? null;
 
@@ -736,6 +1316,126 @@ export function Character3DStudio({
     reader.readAsDataURL(file);
   };
 
+  // Phase 2 Hair Studio handlers
+  const allHairPresets = useMemo(
+    () => [...BUILTIN_HAIR_PRESETS, ...userHairPresets],
+    [userHairPresets],
+  );
+
+  const handleUpdateHair = useCallback((updater: (prev: HairProjectState) => HairProjectState) => {
+    setProject((prev) => ({ ...prev, hair: updater(prev.hair) }));
+  }, []);
+
+  const handleConvertProceduralToEditable = (group: HairGroupId) => {
+    const frame = scalpFrameRef.current;
+    if (!frame) return;
+    const guide = project.hair.guides.find((g) => g.group === group);
+    if (!guide) return;
+    const procParams = project.hair.proceduralByGroup[group];
+    const generated = generateProceduralStrandsForGuide(guide, procParams, frame.ellipsoid);
+    const converted = convertProceduralToEditableStrands(generated);
+    setProject((prev) => ({
+      ...prev,
+      hair: {
+        ...prev.hair,
+        proceduralByGroup: {
+          ...prev.hair.proceduralByGroup,
+          [group]: { ...prev.hair.proceduralByGroup[group], strandCount: 0 },
+        },
+        editableStrands: [...prev.hair.editableStrands, ...converted],
+      },
+    }));
+    if (converted[0]) setSelectedStrandId(converted[0].id);
+  };
+
+  const handleDuplicateStrand = (id: string) => {
+    const src = project.hair.editableStrands.find((s) => s.id === id);
+    if (!src) return;
+    const copyId = `copy-${src.group}-${Date.now()}`;
+    const copy: HairStrandData = {
+      ...src,
+      id: copyId,
+      name: `${src.name} Copy`,
+      points: src.points.map((p) => [p[0] + 0.05, p[1], p[2]]),
+    };
+    setProject((prev) => ({
+      ...prev,
+      hair: { ...prev.hair, editableStrands: [...prev.hair.editableStrands, copy] },
+    }));
+    setSelectedStrandId(copyId);
+  };
+
+  const handleDeleteStrand = (id: string) => {
+    setProject((prev) => ({
+      ...prev,
+      hair: {
+        ...prev.hair,
+        editableStrands: prev.hair.editableStrands.filter((s) => s.id !== id),
+      },
+    }));
+    if (selectedStrandId === id) setSelectedStrandId(null);
+  };
+
+  const handleUndoLastDrawn = () => {
+    setProject((prev) => ({
+      ...prev,
+      hair: {
+        ...prev.hair,
+        editableStrands: prev.hair.editableStrands.slice(0, -1),
+      },
+    }));
+  };
+
+  const handleApplyHairPreset = (preset: HairShapePreset) => {
+    setSelectedStrandId(null);
+    setProject((prev) => ({
+      ...prev,
+      hair: applyHairPresetToState(preset, prev.hair.physics),
+    }));
+  };
+
+  const handleSaveUserHairPreset = (name: string) => {
+    const entry = createUserPresetFromState(name, project.hair);
+    const next = [entry, ...userHairPresets];
+    setUserHairPresets(next);
+    saveHairPresets(next);
+    setProject((prev) => ({
+      ...prev,
+      hair: { ...prev.hair, activePresetId: entry.id },
+    }));
+  };
+
+  const handleRenameUserHairPreset = (id: string, newName: string) => {
+    const next = renameSavedHairPreset(userHairPresets, id, newName);
+    setUserHairPresets(next);
+    saveHairPresets(next);
+  };
+
+  const handleDeleteUserHairPreset = (id: string) => {
+    const next = deleteSavedHairPreset(userHairPresets, id);
+    setUserHairPresets(next);
+    saveHairPresets(next);
+  };
+
+  const handleExportHairPresetJson = (preset: HairShapePreset) => {
+    const json = exportHairPresetJson(preset);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${preset.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "hair-preset"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportHairPresetJson = (raw: string) => {
+    const parsed = parseHairPresetJson(raw);
+    const next = [parsed, ...userHairPresets];
+    setUserHairPresets(next);
+    saveHairPresets(next);
+    handleApplyHairPreset(parsed);
+  };
+
   const skinHex = rgbToHex(project.skinColor.r, project.skinColor.g, project.skinColor.b);
   const visualLayersTopDown = useMemo(() => [...project.layers].reverse(), [project.layers]);
 
@@ -775,7 +1475,7 @@ export function Character3DStudio({
           </h1>
           <span className="hidden md:inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
             <Sparkles className="h-3 w-3" />
-            3D Studio · Phase 1
+            3D Studio · Phase 1–2
           </span>
         </div>
 
@@ -828,6 +1528,48 @@ export function Character3DStudio({
           <span className="rounded-xs bg-cyan-500 px-2 py-0.5 text-slate-950">3D Studio</span>
         </div>
 
+        {/* Workspace Switcher: Body & Face vs Hair Studio */}
+        <div
+          className="flex items-center rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[11px] font-semibold shrink-0"
+          role="group"
+          aria-label="3D Studio Workspace"
+        >
+          <button
+            type="button"
+            data-testid="workspace-mode-body"
+            onClick={() => {
+              setWorkspaceMode("body-face");
+              setInteractionMode("orbit");
+            }}
+            className={`inline-flex items-center gap-1 rounded-xs px-2.5 py-0.5 transition-colors ${
+              workspaceMode === "body-face"
+                ? "bg-slate-200 text-slate-950"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <User className="h-3 w-3" />
+            Body & Face
+          </button>
+          <button
+            type="button"
+            data-testid="workspace-mode-hair"
+            onClick={() => {
+              setWorkspaceMode("hair");
+              if (project.cameraPreset === "full-body") {
+                handleCameraPreset("head-hair");
+              }
+            }}
+            className={`inline-flex items-center gap-1 rounded-xs px-2.5 py-0.5 transition-colors ${
+              workspaceMode === "hair"
+                ? "bg-indigo-500 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Scissors className="h-3 w-3" />
+            Hair Studio
+          </button>
+        </div>
+
         {/* Model Selector + Upload + Reset */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
           <select
@@ -878,729 +1620,857 @@ export function Character3DStudio({
 
       {/* Main 3-Pane Studio Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* ================= LEFT SIDEBAR: Decals · Layer Stack · Model Inspector ================= */}
-        <aside className="w-[300px] xl:w-[325px] shrink-0 border-r border-slate-800 bg-[#121622] flex flex-col min-h-0">
-          {/* Left Tab Switcher */}
-          <div className="grid grid-cols-3 border-b border-slate-800 bg-[#0e121b] p-1 gap-1 shrink-0">
-            {(
-              [
-                { id: "decals", label: "Face Decals", icon: Smile },
-                { id: "layers", label: "Layers", icon: Layers },
-                { id: "inspector", label: "Inspector", icon: Info },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`left-tab-${id}`}
-                onClick={() => setLeftTab(id)}
-                className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ${
-                  leftTab === id
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            ))}
-          </div>
+        {/* ================= LEFT SIDEBAR: Body/Face OR Hair Studio ================= */}
+        {workspaceMode === "hair" ? (
+          <HairLeftSidebar
+            hair={project.hair}
+            leftTab={hairLeftTab}
+            onChangeLeftTab={setHairLeftTab}
+            selectedStrandId={selectedStrandId}
+            onSelectStrand={setSelectedStrandId}
+            interactionMode={interactionMode}
+            onChangeInteractionMode={setInteractionMode}
+            drawBrush={drawBrush}
+            onChangeDrawBrush={(patch) => setDrawBrush((b) => ({ ...b, ...patch }))}
+            onUpdateHair={handleUpdateHair}
+            onConvertProceduralToEditable={handleConvertProceduralToEditable}
+            onDuplicateStrand={handleDuplicateStrand}
+            onDeleteStrand={handleDeleteStrand}
+            onUndoLastDrawn={handleUndoLastDrawn}
+            allPresets={allHairPresets}
+            onApplyPreset={handleApplyHairPreset}
+            onSaveUserPreset={handleSaveUserHairPreset}
+            onRenameUserPreset={handleRenameUserHairPreset}
+            onDeleteUserPreset={handleDeleteUserHairPreset}
+            onExportPresetJson={handleExportHairPresetJson}
+            onImportPresetJson={handleImportHairPresetJson}
+          />
+        ) : (
+          <aside className="w-[300px] xl:w-[325px] shrink-0 border-r border-slate-800 bg-[#121622] flex flex-col min-h-0">
+            {/* Left Tab Switcher */}
+            <div className="grid grid-cols-3 border-b border-slate-800 bg-[#0e121b] p-1 gap-1 shrink-0">
+              {(
+                [
+                  { id: "decals", label: "Face Decals", icon: Smile },
+                  { id: "layers", label: "Layers", icon: Layers },
+                  { id: "inspector", label: "Inspector", icon: Info },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`left-tab-${id}`}
+                  onClick={() => setLeftTab(id)}
+                  className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                    leftTab === id
+                      ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                      : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 border border-transparent"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            {/* ---------- TAB 1: FACE DECALS & EXPRESSIONS ---------- */}
-            {leftTab === "decals" && (
-              <>
-                {/* Expression Presets */}
-                <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Expression Presets
-                    </span>
-                    <span className="text-[10px] text-cyan-300 font-mono">
-                      {EXPRESSION_PRESET_RECIPES[project.activeExpression].label}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {(Object.keys(EXPRESSION_PRESET_RECIPES) as ExpressionPresetId[]).map((id) => {
-                      const active = project.activeExpression === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          data-testid={`expr-preset-${id}`}
-                          onClick={() => handleExpressionPreset(id)}
-                          className={`rounded px-1 py-1.5 text-[10px] font-semibold transition-colors ${
-                            active
-                              ? "bg-cyan-500 text-slate-950"
-                              : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
-                          }`}
-                        >
-                          {EXPRESSION_PRESET_RECIPES[id].label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Active Decal Items List */}
-                <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Face Decals ({project.decals.length})
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleAddDecalPreset("marks")}
-                        title="Add procedural mark decal"
-                        className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700"
-                      >
-                        <Plus className="h-3 w-3" />
-                        Mark
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => decalPngInputRef.current?.click()}
-                        title="Upload custom PNG face decal"
-                        className="inline-flex items-center gap-1 rounded bg-cyan-500/20 border border-cyan-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/30"
-                      >
-                        <ImagePlus className="h-3 w-3" />
-                        PNG
-                      </button>
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* ---------- TAB 1: FACE DECALS & EXPRESSIONS ---------- */}
+              {leftTab === "decals" && (
+                <>
+                  {/* Expression Presets */}
+                  <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Expression Presets
+                      </span>
+                      <span className="text-[10px] text-cyan-300 font-mono">
+                        {EXPRESSION_PRESET_RECIPES[project.activeExpression].label}
+                      </span>
                     </div>
-                  </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(Object.keys(EXPRESSION_PRESET_RECIPES) as ExpressionPresetId[]).map(
+                        (id) => {
+                          const active = project.activeExpression === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              data-testid={`expr-preset-${id}`}
+                              onClick={() => handleExpressionPreset(id)}
+                              className={`rounded px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+                                active
+                                  ? "bg-cyan-500 text-slate-950"
+                                  : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                              }`}
+                            >
+                              {EXPRESSION_PRESET_RECIPES[id].label}
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+                  </section>
 
-                  <div className="space-y-1 max-h-[195px] overflow-y-auto pr-0.5">
-                    {project.decals.map((decal) => {
-                      const isSel = selectedDecal?.id === decal.id;
-                      return (
-                        <div
-                          key={decal.id}
-                          onClick={() => setSelectedDecalId(decal.id)}
-                          data-testid={`decal-row-${decal.id}`}
-                          className={`flex items-center gap-1.5 rounded px-2 py-1.5 cursor-pointer border text-xs transition-colors ${
-                            isSel
-                              ? "border-cyan-500/60 bg-cyan-500/15 text-white"
-                              : "border-slate-800/80 bg-[#141926] text-slate-300 hover:border-slate-700"
+                  {/* Active Decal Items List */}
+                  <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Face Decals ({project.decals.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAddDecalPreset("marks")}
+                          title="Add procedural mark decal"
+                          className="inline-flex items-center gap-0.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Mark
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => decalPngInputRef.current?.click()}
+                          title="Upload custom PNG face decal"
+                          className="inline-flex items-center gap-1 rounded bg-cyan-500/20 border border-cyan-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/30"
+                        >
+                          <ImagePlus className="h-3 w-3" />
+                          PNG
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 max-h-[195px] overflow-y-auto pr-0.5">
+                      {project.decals.map((decal) => {
+                        const isSel = selectedDecal?.id === decal.id;
+                        return (
+                          <div
+                            key={decal.id}
+                            onClick={() => setSelectedDecalId(decal.id)}
+                            data-testid={`decal-row-${decal.id}`}
+                            className={`flex items-center gap-1.5 rounded px-2 py-1.5 cursor-pointer border text-xs transition-colors ${
+                              isSel
+                                ? "border-cyan-500/60 bg-cyan-500/15 text-white"
+                                : "border-slate-800/80 bg-[#141926] text-slate-300 hover:border-slate-700"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUpdateDecal(decal.id, { visible: !decal.visible });
+                              }}
+                              title={decal.visible ? "Hide decal" : "Show decal"}
+                              className="text-slate-400 hover:text-white"
+                            >
+                              {decal.visible ? (
+                                <Eye className="h-3.5 w-3.5 text-cyan-400" />
+                              ) : (
+                                <EyeOff className="h-3.5 w-3.5 text-slate-600" />
+                              )}
+                            </button>
+
+                            <span
+                              className="h-3 w-3 rounded-full border border-white/20 shrink-0"
+                              style={{ backgroundColor: decal.color }}
+                            />
+
+                            <span className="truncate font-medium text-[11px] flex-1">
+                              {decal.name}
+                            </span>
+
+                            {decal.mirrorX && (
+                              <span
+                                title="X-Symmetry Mirror Enabled"
+                                className="rounded bg-indigo-500/20 px-1 text-[9px] font-semibold text-indigo-300"
+                              >
+                                2×
+                              </span>
+                            )}
+
+                            {decal.category === "custom" || decal.id.startsWith("decal-marks-") ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteDecal(decal.id);
+                                }}
+                                title="Delete decal"
+                                className="text-slate-500 hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Selected Decal Detailed Controls */}
+                  {selectedDecal && (
+                    <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-white">
+                            {selectedDecal.name}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {DECAL_CATEGORY_LABELS[selectedDecal.category]}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDecalMirror(selectedDecal)}
+                          data-testid="decal-mirror-toggle"
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-semibold border transition-colors ${
+                            selectedDecal.mirrorX
+                              ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                              : "border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200"
                           }`}
                         >
+                          <FlipHorizontal2 className="h-3 w-3" />
+                          {selectedDecal.mirrorX ? "Mirror X: ON" : "Mirror X: OFF"}
+                        </button>
+                      </div>
+
+                      {/* Preset Style Picker (for built-in vector categories) */}
+                      {selectedDecal.category !== "custom" && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            Built-in Vector Style
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {presetsForCategory(selectedDecal.category).map((p) => {
+                              const active = selectedDecal.presetId === p.id;
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateDecal(selectedDecal.id, {
+                                      presetId: p.id,
+                                      visible: true,
+                                      customImageDataUrl: undefined,
+                                    })
+                                  }
+                                  className={`rounded px-2 py-1 text-left text-[10px] font-medium truncate border transition-colors ${
+                                    active
+                                      ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                                      : "border-slate-800 bg-[#141926] text-slate-300 hover:border-slate-700"
+                                  }`}
+                                >
+                                  {p.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Position / Scale / Rotation / Opacity */}
+                      <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                        <StudioSlider
+                          label={selectedDecal.mirrorX ? "X Spacing (from Center)" : "X Position"}
+                          value={selectedDecal.x}
+                          min={selectedDecal.mirrorX ? 0.02 : 0.05}
+                          max={selectedDecal.mirrorX ? 0.42 : 0.95}
+                          step={0.005}
+                          displayValue={`${Math.round(selectedDecal.x * 100)}%`}
+                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { x: v })}
+                        />
+                        <StudioSlider
+                          label="Y Position"
+                          value={selectedDecal.y}
+                          min={0.05}
+                          max={0.95}
+                          step={0.005}
+                          displayValue={`${Math.round(selectedDecal.y * 100)}%`}
+                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { y: v })}
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <StudioSlider
+                            label="Scale X"
+                            value={selectedDecal.scaleX}
+                            min={0.25}
+                            max={2.4}
+                            step={0.02}
+                            displayValue={`${selectedDecal.scaleX.toFixed(2)}×`}
+                            onChange={(v) => handleUpdateDecal(selectedDecal.id, { scaleX: v })}
+                          />
+                          <StudioSlider
+                            label="Scale Y"
+                            value={selectedDecal.scaleY}
+                            min={0.25}
+                            max={2.4}
+                            step={0.02}
+                            displayValue={`${selectedDecal.scaleY.toFixed(2)}×`}
+                            onChange={(v) => handleUpdateDecal(selectedDecal.id, { scaleY: v })}
+                          />
+                        </div>
+                        <StudioSlider
+                          label="Rotation"
+                          value={selectedDecal.rotation}
+                          min={-90}
+                          max={90}
+                          step={1}
+                          displayValue={`${Math.round(selectedDecal.rotation)}°`}
+                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { rotation: v })}
+                        />
+                        <StudioSlider
+                          label="Opacity"
+                          value={selectedDecal.opacity}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          displayValue={`${Math.round(selectedDecal.opacity * 100)}%`}
+                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { opacity: v })}
+                        />
+
+                        {/* Color / Tint Controls */}
+                        <div className="flex items-center gap-2 pt-1">
+                          <label className="flex-1 flex items-center justify-between rounded border border-slate-800 bg-[#141926] px-2 py-1 text-[11px]">
+                            <span className="text-slate-300">Primary Tint</span>
+                            <input
+                              type="color"
+                              value={selectedDecal.color}
+                              onChange={(e) =>
+                                handleUpdateDecal(selectedDecal.id, { color: e.target.value })
+                              }
+                              className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                            />
+                          </label>
+                          {(selectedDecal.category === "eyes" ||
+                            selectedDecal.category === "mouth") && (
+                            <label className="flex-1 flex items-center justify-between rounded border border-slate-800 bg-[#141926] px-2 py-1 text-[11px]">
+                              <span className="text-slate-300">Line Ink</span>
+                              <input
+                                type="color"
+                                value={selectedDecal.secondaryColor ?? "#18141c"}
+                                onChange={(e) =>
+                                  handleUpdateDecal(selectedDecal.id, {
+                                    secondaryColor: e.target.value,
+                                  })
+                                }
+                                className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+
+              {/* ---------- TAB 2: 2048x2048 LAYER STACK ---------- */}
+              {leftTab === "layers" && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      2048×2048 Layer Stack
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">Top → Bottom</span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => layerPngInputRef.current?.click()}
+                      data-testid="add-png-layer-btn"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      Upload PNG Layer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddColorWashLayer}
+                      data-testid="add-wash-layer-btn"
+                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Wash
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {visualLayersTopDown.map((layer, visualIdx) => (
+                      <div
+                        key={layer.id}
+                        data-testid={`layer-card-${layer.id}`}
+                        className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUpdateDecal(decal.id, { visible: !decal.visible });
-                            }}
-                            title={decal.visible ? "Hide decal" : "Show decal"}
+                            onClick={() => handleUpdateLayer(layer.id, { visible: !layer.visible })}
                             className="text-slate-400 hover:text-white"
+                            title={layer.visible ? "Hide layer" : "Show layer"}
                           >
-                            {decal.visible ? (
+                            {layer.visible ? (
                               <Eye className="h-3.5 w-3.5 text-cyan-400" />
                             ) : (
                               <EyeOff className="h-3.5 w-3.5 text-slate-600" />
                             )}
                           </button>
-
-                          <span
-                            className="h-3 w-3 rounded-full border border-white/20 shrink-0"
-                            style={{ backgroundColor: decal.color }}
-                          />
-
-                          <span className="truncate font-medium text-[11px] flex-1">
-                            {decal.name}
+                          <span className="text-xs font-semibold text-slate-100 truncate flex-1">
+                            {layer.name}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono uppercase text-slate-400">
+                            {layer.kind.replace("-", " ")}
                           </span>
 
-                          {decal.mirrorX && (
-                            <span
-                              title="X-Symmetry Mirror Enabled"
-                              className="rounded bg-indigo-500/20 px-1 text-[9px] font-semibold text-indigo-300"
-                            >
-                              2×
-                            </span>
-                          )}
-
-                          {decal.category === "custom" || decal.id.startsWith("decal-marks-") ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteDecal(decal.id);
-                              }}
-                              title="Delete decal"
-                              className="text-slate-500 hover:text-rose-400"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* Selected Decal Detailed Controls */}
-                {selectedDecal && (
-                  <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-semibold text-white">{selectedDecal.name}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {DECAL_CATEGORY_LABELS[selectedDecal.category]}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleDecalMirror(selectedDecal)}
-                        data-testid="decal-mirror-toggle"
-                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-semibold border transition-colors ${
-                          selectedDecal.mirrorX
-                            ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
-                            : "border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200"
-                        }`}
-                      >
-                        <FlipHorizontal2 className="h-3 w-3" />
-                        {selectedDecal.mirrorX ? "Mirror X: ON" : "Mirror X: OFF"}
-                      </button>
-                    </div>
-
-                    {/* Preset Style Picker (for built-in vector categories) */}
-                    {selectedDecal.category !== "custom" && (
-                      <div className="space-y-1">
-                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Built-in Vector Style
-                        </div>
-                        <div className="grid grid-cols-2 gap-1">
-                          {presetsForCategory(selectedDecal.category).map((p) => {
-                            const active = selectedDecal.presetId === p.id;
-                            return (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateDecal(selectedDecal.id, {
-                                    presetId: p.id,
-                                    visible: true,
-                                    customImageDataUrl: undefined,
-                                  })
-                                }
-                                className={`rounded px-2 py-1 text-left text-[10px] font-medium truncate border transition-colors ${
-                                  active
-                                    ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
-                                    : "border-slate-800 bg-[#141926] text-slate-300 hover:border-slate-700"
-                                }`}
-                              >
-                                {p.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Position / Scale / Rotation / Opacity */}
-                    <div className="space-y-2 pt-1 border-t border-slate-800/80">
-                      <StudioSlider
-                        label={selectedDecal.mirrorX ? "X Spacing (from Center)" : "X Position"}
-                        value={selectedDecal.x}
-                        min={selectedDecal.mirrorX ? 0.02 : 0.05}
-                        max={selectedDecal.mirrorX ? 0.42 : 0.95}
-                        step={0.005}
-                        displayValue={`${Math.round(selectedDecal.x * 100)}%`}
-                        onChange={(v) => handleUpdateDecal(selectedDecal.id, { x: v })}
-                      />
-                      <StudioSlider
-                        label="Y Position"
-                        value={selectedDecal.y}
-                        min={0.05}
-                        max={0.95}
-                        step={0.005}
-                        displayValue={`${Math.round(selectedDecal.y * 100)}%`}
-                        onChange={(v) => handleUpdateDecal(selectedDecal.id, { y: v })}
-                      />
-                      <div className="grid grid-cols-2 gap-2">
-                        <StudioSlider
-                          label="Scale X"
-                          value={selectedDecal.scaleX}
-                          min={0.25}
-                          max={2.4}
-                          step={0.02}
-                          displayValue={`${selectedDecal.scaleX.toFixed(2)}×`}
-                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { scaleX: v })}
-                        />
-                        <StudioSlider
-                          label="Scale Y"
-                          value={selectedDecal.scaleY}
-                          min={0.25}
-                          max={2.4}
-                          step={0.02}
-                          displayValue={`${selectedDecal.scaleY.toFixed(2)}×`}
-                          onChange={(v) => handleUpdateDecal(selectedDecal.id, { scaleY: v })}
-                        />
-                      </div>
-                      <StudioSlider
-                        label="Rotation"
-                        value={selectedDecal.rotation}
-                        min={-90}
-                        max={90}
-                        step={1}
-                        displayValue={`${Math.round(selectedDecal.rotation)}°`}
-                        onChange={(v) => handleUpdateDecal(selectedDecal.id, { rotation: v })}
-                      />
-                      <StudioSlider
-                        label="Opacity"
-                        value={selectedDecal.opacity}
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        displayValue={`${Math.round(selectedDecal.opacity * 100)}%`}
-                        onChange={(v) => handleUpdateDecal(selectedDecal.id, { opacity: v })}
-                      />
-
-                      {/* Color / Tint Controls */}
-                      <div className="flex items-center gap-2 pt-1">
-                        <label className="flex-1 flex items-center justify-between rounded border border-slate-800 bg-[#141926] px-2 py-1 text-[11px]">
-                          <span className="text-slate-300">Primary Tint</span>
-                          <input
-                            type="color"
-                            value={selectedDecal.color}
-                            onChange={(e) =>
-                              handleUpdateDecal(selectedDecal.id, { color: e.target.value })
-                            }
-                            className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
-                          />
-                        </label>
-                        {(selectedDecal.category === "eyes" ||
-                          selectedDecal.category === "mouth") && (
-                          <label className="flex-1 flex items-center justify-between rounded border border-slate-800 bg-[#141926] px-2 py-1 text-[11px]">
-                            <span className="text-slate-300">Line Ink</span>
-                            <input
-                              type="color"
-                              value={selectedDecal.secondaryColor ?? "#18141c"}
-                              onChange={(e) =>
-                                handleUpdateDecal(selectedDecal.id, {
-                                  secondaryColor: e.target.value,
-                                })
-                              }
-                              className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
-                            />
-                          </label>
-                        )}
-                      </div>
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
-
-            {/* ---------- TAB 2: 2048x2048 LAYER STACK ---------- */}
-            {leftTab === "layers" && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    2048×2048 Layer Stack
-                  </span>
-                  <span className="font-mono text-[10px] text-slate-500">Top → Bottom</span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => layerPngInputRef.current?.click()}
-                    data-testid="add-png-layer-btn"
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
-                  >
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    Upload PNG Layer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleAddColorWashLayer}
-                    data-testid="add-wash-layer-btn"
-                    className="inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Wash
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  {visualLayersTopDown.map((layer, visualIdx) => (
-                    <div
-                      key={layer.id}
-                      data-testid={`layer-card-${layer.id}`}
-                      className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateLayer(layer.id, { visible: !layer.visible })}
-                          className="text-slate-400 hover:text-white"
-                          title={layer.visible ? "Hide layer" : "Show layer"}
-                        >
-                          {layer.visible ? (
-                            <Eye className="h-3.5 w-3.5 text-cyan-400" />
-                          ) : (
-                            <EyeOff className="h-3.5 w-3.5 text-slate-600" />
-                          )}
-                        </button>
-                        <span className="text-xs font-semibold text-slate-100 truncate flex-1">
-                          {layer.name}
-                        </span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono uppercase text-slate-400">
-                          {layer.kind.replace("-", " ")}
-                        </span>
-
-                        <button
-                          type="button"
-                          disabled={visualIdx === 0}
-                          onClick={() => handleMoveLayer(layer.id, "up")}
-                          title="Move layer up"
-                          className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={visualIdx === visualLayersTopDown.length - 1}
-                          onClick={() => handleMoveLayer(layer.id, "down")}
-                          title="Move layer down"
-                          className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        {!layer.locked && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteLayer(layer.id)}
-                            title="Delete layer"
-                            className="p-0.5 text-slate-500 hover:text-rose-400"
+                            disabled={visualIdx === 0}
+                            onClick={() => handleMoveLayer(layer.id, "up")}
+                            title="Move layer up"
+                            className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 items-center">
-                        <select
-                          aria-label={`Blend mode for ${layer.name}`}
-                          value={layer.blendMode}
-                          onChange={(e) =>
-                            handleUpdateLayer(layer.id, {
-                              blendMode: e.target.value as LayerBlendMode,
-                            })
-                          }
-                          className="rounded border border-slate-700 bg-[#151b2a] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-400 focus:outline-none"
-                        >
-                          {BLEND_MODE_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-
-                        <StudioSlider
-                          label="Opacity"
-                          value={layer.opacity}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          displayValue={`${Math.round(layer.opacity * 100)}%`}
-                          onChange={(v) => handleUpdateLayer(layer.id, { opacity: v })}
-                        />
-                      </div>
-
-                      {(layer.kind === "png-overlay" || layer.kind === "color-wash") && (
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[10px]">
-                          <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={visualIdx === visualLayersTopDown.length - 1}
+                            onClick={() => handleMoveLayer(layer.id, "down")}
+                            title="Move layer down"
+                            className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          {!layer.locked && (
                             <button
                               type="button"
-                              onClick={() => handleUpdateLayer(layer.id, { region: "face" })}
-                              className={`rounded px-1.5 py-0.5 font-semibold ${
-                                layer.region !== "full"
-                                  ? "bg-cyan-500/20 text-cyan-300"
-                                  : "bg-slate-800 text-slate-400"
-                              }`}
+                              onClick={() => handleDeleteLayer(layer.id)}
+                              title="Delete layer"
+                              className="p-0.5 text-slate-500 hover:text-rose-400"
                             >
-                              Face Region
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateLayer(layer.id, { region: "full" })}
-                              className={`rounded px-1.5 py-0.5 font-semibold ${
-                                layer.region === "full"
-                                  ? "bg-cyan-500/20 text-cyan-300"
-                                  : "bg-slate-800 text-slate-400"
-                              }`}
-                            >
-                              Full UV
-                            </button>
-                          </div>
-                          {layer.kind === "color-wash" && (
-                            <input
-                              type="color"
-                              value={layer.color ?? "#fda4af"}
-                              onChange={(e) =>
-                                handleUpdateLayer(layer.id, { color: e.target.value })
-                              }
-                              className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
-                            />
                           )}
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            {/* ---------- TAB 3: MODEL INSPECTOR DIAGNOSTICS ---------- */}
-            {leftTab === "inspector" && (
-              <div className="space-y-3" data-testid="model-inspector-panel">
-                {diagnostics ? (
-                  <>
-                    {/* Summary KPIs */}
-                    <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-white truncate">
-                          {diagnostics.modelName}
-                        </span>
-                        <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-cyan-300">
-                          {diagnostics.format}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                        <div className="rounded bg-[#151b2a] p-1.5">
-                          <div className="text-[10px] text-slate-400">Triangles</div>
-                          <div className="font-mono font-semibold text-slate-100">
-                            {diagnostics.totalTriangles.toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="rounded bg-[#151b2a] p-1.5">
-                          <div className="text-[10px] text-slate-400">Vertices</div>
-                          <div className="font-mono font-semibold text-slate-100">
-                            {diagnostics.totalVertices.toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="rounded bg-[#151b2a] p-1.5">
-                          <div className="text-[10px] text-slate-400">Mixamo Bones</div>
-                          <div className="font-mono font-semibold text-emerald-300">
-                            {diagnostics.mixamoMappedCount} / {diagnostics.boneCount}
-                          </div>
-                        </div>
-                        <div className="rounded bg-[#151b2a] p-1.5">
-                          <div className="text-[10px] text-slate-400">Dimensions (m)</div>
-                          <div className="font-mono font-semibold text-slate-100">
-                            {diagnostics.boundingBox.width}×{diagnostics.boundingBox.height}×
-                            {diagnostics.boundingBox.depth}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* UV Bounds & Face UV Diagnostics */}
-                      <div className="rounded bg-[#151b2a] p-2 space-y-1 text-[10px] font-mono">
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Full UV U:</span>
-                          <span className="text-slate-200">
-                            {diagnostics.uvBounds
-                              ? `${diagnostics.uvBounds.minU} .. ${diagnostics.uvBounds.maxU}`
-                              : "None"}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Full UV V:</span>
-                          <span className="text-slate-200">
-                            {diagnostics.uvBounds
-                              ? `${diagnostics.uvBounds.minV} .. ${diagnostics.uvBounds.maxV}`
-                              : "None"}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Head Bone:</span>
-                          <span className="text-cyan-300">
-                            {diagnostics.faceUvAnalysis.headBoneName ?? "None"}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Front-Face Tris:</span>
-                          <span className="text-cyan-300">
-                            {diagnostics.faceUvAnalysis.frontFaceTriangleCount.toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Native UV Contiguity:</span>
-                          <span
-                            className={
-                              diagnostics.faceUvAnalysis.isFragmentedOrOverlapping
-                                ? "text-amber-300"
-                                : "text-emerald-300"
+                        <div className="grid grid-cols-2 gap-2 items-center">
+                          <select
+                            aria-label={`Blend mode for ${layer.name}`}
+                            value={layer.blendMode}
+                            onChange={(e) =>
+                              handleUpdateLayer(layer.id, {
+                                blendMode: e.target.value as LayerBlendMode,
+                              })
                             }
+                            className="rounded border border-slate-700 bg-[#151b2a] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-400 focus:outline-none"
                           >
-                            {Math.round(diagnostics.faceUvAnalysis.uvContiguityScore * 100)}% (
-                            {diagnostics.faceUvAnalysis.isFragmentedOrOverlapping
-                              ? "Auto Face Atlas"
-                              : "Clean Island"}
-                            )
-                          </span>
-                        </div>
-                      </div>
-                    </section>
+                            {BLEND_MODE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
 
-                    {/* Mesh & Material Details */}
-                    <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                        Meshes & Morph Targets ({diagnostics.meshCount})
-                      </div>
-                      {diagnostics.meshes.map((m, idx) => (
-                        <div
-                          key={`${m.name}-${idx}`}
-                          className="rounded border border-slate-800/80 bg-[#151b2a] p-2 space-y-1 text-[10px]"
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-semibold text-slate-100 truncate">{m.name}</span>
-                            {m.isPrimarySkinMesh && (
-                              <span className="shrink-0 rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
-                                Skin Target
-                              </span>
+                          <StudioSlider
+                            label="Opacity"
+                            value={layer.opacity}
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            displayValue={`${Math.round(layer.opacity * 100)}%`}
+                            onChange={(v) => handleUpdateLayer(layer.id, { opacity: v })}
+                          />
+                        </div>
+
+                        {(layer.kind === "png-overlay" || layer.kind === "color-wash") && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[10px]">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateLayer(layer.id, { region: "face" })}
+                                className={`rounded px-1.5 py-0.5 font-semibold ${
+                                  layer.region !== "full"
+                                    ? "bg-cyan-500/20 text-cyan-300"
+                                    : "bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                Face Region
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateLayer(layer.id, { region: "full" })}
+                                className={`rounded px-1.5 py-0.5 font-semibold ${
+                                  layer.region === "full"
+                                    ? "bg-cyan-500/20 text-cyan-300"
+                                    : "bg-slate-800 text-slate-400"
+                                }`}
+                              >
+                                Full UV
+                              </button>
+                            </div>
+                            {layer.kind === "color-wash" && (
+                              <input
+                                type="color"
+                                value={layer.color ?? "#fda4af"}
+                                onChange={(e) =>
+                                  handleUpdateLayer(layer.id, { color: e.target.value })
+                                }
+                                className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                              />
                             )}
                           </div>
-                          <div className="text-slate-400 font-mono">
-                            {m.triangleCount.toLocaleString()} tris ·{" "}
-                            {m.vertexCount.toLocaleString()} verts ·{" "}
-                            {m.isSkinned ? "SkinnedMesh" : "Mesh"}
-                          </div>
-                          {m.textures.map((tex, tIdx) => (
-                            <div key={tIdx} className="text-slate-400 font-mono">
-                              Mat: {tex.materialName} ·{" "}
-                              {tex.hasDiffuseMap && tex.width
-                                ? `Map ${tex.width}×${tex.height} (flipY=${String(tex.flipY)})`
-                                : `Solid ${tex.baseColorHex}`}
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ---------- TAB 3: MODEL INSPECTOR DIAGNOSTICS ---------- */}
+              {leftTab === "inspector" && (
+                <div className="space-y-3" data-testid="model-inspector-panel">
+                  {diagnostics ? (
+                    <>
+                      {/* Summary KPIs */}
+                      <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {diagnostics.modelName}
+                          </span>
+                          <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-cyan-300">
+                            {diagnostics.format}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                          <div className="rounded bg-[#151b2a] p-1.5">
+                            <div className="text-[10px] text-slate-400">Triangles</div>
+                            <div className="font-mono font-semibold text-slate-100">
+                              {diagnostics.totalTriangles.toLocaleString()}
                             </div>
-                          ))}
-                          <div className="text-slate-400">
-                            Morphs:{" "}
-                            <span className="text-cyan-300 font-mono">
-                              {rigCtrlRef.current?.installedMorphs.length
-                                ? rigCtrlRef.current.installedMorphs.join(", ")
-                                : m.morphTargetNames.length
-                                  ? m.morphTargetNames.join(", ")
-                                  : "None (procedural ready)"}
+                          </div>
+                          <div className="rounded bg-[#151b2a] p-1.5">
+                            <div className="text-[10px] text-slate-400">Vertices</div>
+                            <div className="font-mono font-semibold text-slate-100">
+                              {diagnostics.totalVertices.toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="rounded bg-[#151b2a] p-1.5">
+                            <div className="text-[10px] text-slate-400">Mixamo Bones</div>
+                            <div className="font-mono font-semibold text-emerald-300">
+                              {diagnostics.mixamoMappedCount} / {diagnostics.boneCount}
+                            </div>
+                          </div>
+                          <div className="rounded bg-[#151b2a] p-1.5">
+                            <div className="text-[10px] text-slate-400">Dimensions (m)</div>
+                            <div className="font-mono font-semibold text-slate-100">
+                              {diagnostics.boundingBox.width}×{diagnostics.boundingBox.height}×
+                              {diagnostics.boundingBox.depth}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* UV Bounds & Face UV Diagnostics */}
+                        <div className="rounded bg-[#151b2a] p-2 space-y-1 text-[10px] font-mono">
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">Full UV U:</span>
+                            <span className="text-slate-200">
+                              {diagnostics.uvBounds
+                                ? `${diagnostics.uvBounds.minU} .. ${diagnostics.uvBounds.maxU}`
+                                : "None"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">Full UV V:</span>
+                            <span className="text-slate-200">
+                              {diagnostics.uvBounds
+                                ? `${diagnostics.uvBounds.minV} .. ${diagnostics.uvBounds.maxV}`
+                                : "None"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">Head Bone:</span>
+                            <span className="text-cyan-300">
+                              {diagnostics.faceUvAnalysis.headBoneName ?? "None"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">Front-Face Tris:</span>
+                            <span className="text-cyan-300">
+                              {diagnostics.faceUvAnalysis.frontFaceTriangleCount.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">Native UV Contiguity:</span>
+                            <span
+                              className={
+                                diagnostics.faceUvAnalysis.isFragmentedOrOverlapping
+                                  ? "text-amber-300"
+                                  : "text-emerald-300"
+                              }
+                            >
+                              {Math.round(diagnostics.faceUvAnalysis.uvContiguityScore * 100)}% (
+                              {diagnostics.faceUvAnalysis.isFragmentedOrOverlapping
+                                ? "Auto Face Atlas"
+                                : "Clean Island"}
+                              )
                             </span>
                           </div>
                         </div>
-                      ))}
-                    </section>
+                      </section>
 
-                    {/* Mixamo Bone Hierarchy */}
-                    <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowBoneTree((s) => !s)}
-                        className="flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-300"
-                      >
-                        <span className="flex items-center gap-1.5">
-                          <Bone className="h-3.5 w-3.5 text-cyan-400" />
-                          Mixamo Hierarchy ({diagnostics.boneCount})
-                        </span>
-                        {showBoneTree ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {showBoneTree && (
-                        <div className="max-h-[260px] overflow-y-auto rounded bg-[#0a0d14] p-1.5 border border-slate-800/80">
-                          <BoneTreeList nodes={diagnostics.boneTree} />
+                      {/* Mesh & Material Details */}
+                      <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Meshes & Morph Targets ({diagnostics.meshCount})
                         </div>
-                      )}
-                    </section>
-                  </>
-                ) : (
-                  <div className="text-xs text-slate-400 p-2">Loading model diagnostics…</div>
-                )}
-              </div>
-            )}
-          </div>
-        </aside>
+                        {diagnostics.meshes.map((m, idx) => (
+                          <div
+                            key={`${m.name}-${idx}`}
+                            className="rounded border border-slate-800/80 bg-[#151b2a] p-2 space-y-1 text-[10px]"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-semibold text-slate-100 truncate">
+                                {m.name}
+                              </span>
+                              {m.isPrimarySkinMesh && (
+                                <span className="shrink-0 rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
+                                  Skin Target
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-400 font-mono">
+                              {m.triangleCount.toLocaleString()} tris ·{" "}
+                              {m.vertexCount.toLocaleString()} verts ·{" "}
+                              {m.isSkinned ? "SkinnedMesh" : "Mesh"}
+                            </div>
+                            {m.textures.map((tex, tIdx) => (
+                              <div key={tIdx} className="text-slate-400 font-mono">
+                                Mat: {tex.materialName} ·{" "}
+                                {tex.hasDiffuseMap && tex.width
+                                  ? `Map ${tex.width}×${tex.height} (flipY=${String(tex.flipY)})`
+                                  : `Solid ${tex.baseColorHex}`}
+                              </div>
+                            ))}
+                            <div className="text-slate-400">
+                              Morphs:{" "}
+                              <span className="text-cyan-300 font-mono">
+                                {rigCtrlRef.current?.installedMorphs.length
+                                  ? rigCtrlRef.current.installedMorphs.join(", ")
+                                  : m.morphTargetNames.length
+                                    ? m.morphTargetNames.join(", ")
+                                    : "None (procedural ready)"}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </section>
+
+                      {/* Mixamo Bone Hierarchy */}
+                      <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowBoneTree((s) => !s)}
+                          className="flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Bone className="h-3.5 w-3.5 text-cyan-400" />
+                            Mixamo Hierarchy ({diagnostics.boneCount})
+                          </span>
+                          {showBoneTree ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {showBoneTree && (
+                          <div className="max-h-[260px] overflow-y-auto rounded bg-[#0a0d14] p-1.5 border border-slate-800/80">
+                            <BoneTreeList nodes={diagnostics.boneTree} />
+                          </div>
+                        )}
+                      </section>
+                    </>
+                  ) : (
+                    <div className="text-xs text-slate-400 p-2">Loading model diagnostics…</div>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
 
         {/* ================= CENTER VIEWPORT: 3D Studio + Camera Presets + 2D UV Preview ================= */}
         <main className="relative flex-1 min-w-0 bg-[#0d111a] overflow-hidden">
           {/* Interactive Three.js Canvas Mount */}
           <div ref={viewportHostRef} className="h-full w-full" data-testid="vroid3d-viewport" />
 
-          {/* Top-Left Camera Presets & Mesh Diagnostics Bar */}
-          <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 pointer-events-auto">
-            <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
-              <button
-                type="button"
-                data-testid="cam-preset-full-body"
-                onClick={() => handleCameraPreset("full-body")}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  project.cameraPreset === "full-body"
-                    ? "bg-cyan-500 text-slate-950"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                }`}
-              >
-                <User className="h-3.5 w-3.5" />
-                Full Body
-              </button>
-              <button
-                type="button"
-                data-testid="cam-preset-head-face"
-                onClick={() => handleCameraPreset("head-face")}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  project.cameraPreset === "head-face"
-                    ? "bg-cyan-500 text-slate-950"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                }`}
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Head / Face
-              </button>
+          {/* Unified Top Viewport Bar (Camera Presets + Hair Tools + Diagnostics + 2D UV Preview) */}
+          <div className="absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-1.5 pointer-events-none">
+            <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+              <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
+                <button
+                  type="button"
+                  data-testid="cam-preset-full-body"
+                  onClick={() => handleCameraPreset("full-body")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    project.cameraPreset === "full-body"
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  <User className="h-3.5 w-3.5" />
+                  Full Body
+                </button>
+                <button
+                  type="button"
+                  data-testid="cam-preset-head-face"
+                  onClick={() => handleCameraPreset("head-face")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    project.cameraPreset === "head-face"
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  Head / Face
+                </button>
+                <button
+                  type="button"
+                  data-testid="cam-preset-head-hair"
+                  onClick={() => handleCameraPreset("head-hair")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    project.cameraPreset === "head-hair"
+                      ? "bg-indigo-500 text-white"
+                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                  Head / Hair
+                </button>
+              </div>
+
+              {workspaceMode === "hair" && (
+                <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
+                  <button
+                    type="button"
+                    data-testid="hair-mode-orbit"
+                    onClick={() => setInteractionMode("orbit")}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "orbit"
+                        ? "bg-slate-200 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <MousePointer2 className="h-3.5 w-3.5" />
+                    Orbit
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hair-mode-draw"
+                    title="Draw Hair Stroke"
+                    onClick={() => setInteractionMode("draw-hair")}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "draw-hair"
+                        ? "bg-cyan-500 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Draw
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hair-mode-edit"
+                    title="Edit Guide & Strand Points"
+                    onClick={() => setInteractionMode("edit-hair")}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      interactionMode === "edit-hair"
+                        ? "bg-emerald-500 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <Move className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateHair((prev) => ({ ...prev, showGuides: !prev.showGuides }))
+                    }
+                    className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      project.hair.showGuides
+                        ? "bg-amber-500/25 text-amber-200 border border-amber-400/50"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Guides
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateHair((prev) => ({
+                        ...prev,
+                        physics: { ...prev.physics, paused: !prev.physics.paused },
+                      }))
+                    }
+                    title={project.hair.physics.paused ? "Resume physics" : "Pause physics"}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      project.hair.physics.paused
+                        ? "bg-amber-500/20 text-amber-200"
+                        : "bg-emerald-500/20 text-emerald-200"
+                    }`}
+                  >
+                    {project.hair.physics.paused ? (
+                      <Play className="h-3 w-3" />
+                    ) : (
+                      <Pause className="h-3 w-3" />
+                    )}
+                    Phys
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setShowWireframe((w) => !w)}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    showWireframe
+                      ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/50"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Grid2x2 className="h-3.5 w-3.5" />
+                  Wire
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSkeleton((s) => !s)}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    showSkeleton
+                      ? "bg-emerald-500/30 text-emerald-200 border border-emerald-400/50"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Bone className="h-3.5 w-3.5" />
+                  Rig
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center rounded-lg border border-slate-700/80 bg-[#0f131e]/90 backdrop-blur p-1 gap-1 shadow-lg">
+            {/* Top-Right Toggleable 2D UV & Decal Canvas Preview Trigger */}
+            <div className="pointer-events-auto shrink-0">
               <button
                 type="button"
-                onClick={() => setShowWireframe((w) => !w)}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                  showWireframe
-                    ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/50"
-                    : "text-slate-400 hover:text-white"
+                data-testid="toggle-uv-preview-btn"
+                onClick={() => setShowUvOverlay((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold backdrop-blur shadow-lg transition-colors ${
+                  showUvOverlay
+                    ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
+                    : "border-slate-700/80 bg-[#0f131e]/90 text-slate-200 hover:border-cyan-400/60"
                 }`}
               >
-                <Grid2x2 className="h-3.5 w-3.5" />
-                Wire
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSkeleton((s) => !s)}
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-                  showSkeleton
-                    ? "bg-emerald-500/30 text-emerald-200 border border-emerald-400/50"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                <Bone className="h-3.5 w-3.5" />
-                Rig
+                <Crosshair className="h-3.5 w-3.5" />
+                2D UV & Decal Canvas
               </button>
             </div>
-          </div>
-
-          {/* Top-Right Toggleable 2D UV & Decal Canvas Preview Trigger */}
-          <div className="absolute top-3 right-3 pointer-events-auto">
-            <button
-              type="button"
-              data-testid="toggle-uv-preview-btn"
-              onClick={() => setShowUvOverlay((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold backdrop-blur shadow-lg transition-colors ${
-                showUvOverlay
-                  ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200"
-                  : "border-slate-700/80 bg-[#0f131e]/90 text-slate-200 hover:border-cyan-400/60"
-              }`}
-            >
-              <Crosshair className="h-3.5 w-3.5" />
-              2D UV & Decal Canvas
-            </button>
           </div>
 
           {/* Floating Interactive 2D UV & Decal Canvas Preview Panel */}
@@ -1690,368 +2560,378 @@ export function Character3DStudio({
           )}
         </main>
 
-        {/* ================= RIGHT SIDEBAR: Body & Face Sliders · RGB Skin · UV Calibrator ================= */}
-        <aside className="w-[300px] xl:w-[325px] shrink-0 border-l border-slate-800 bg-[#121622] overflow-y-auto p-3 space-y-3">
-          {/* 1. Body Proportions (Mixamo Bones + Child Counter-Scaling) */}
-          <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenSections((s) => ({ ...s, body: !s.body }))}
-              className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <Sliders className="h-3.5 w-3.5 text-cyan-400" />
-                Body Proportions (Mixamo)
-              </span>
-              {openSections.body ? (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
-            {openSections.body && (
-              <div className="p-3 space-y-2.5">
-                {BODY_SLIDER_META.map((item) => (
-                  <StudioSlider
-                    key={item.key}
-                    label={item.label}
-                    value={project.bodySliders[item.key]}
-                    min={item.min}
-                    max={item.max}
-                    step={item.step}
-                    displayValue={`${Math.round(project.bodySliders[item.key] * 100)}%`}
-                    testId={`body-slider-${item.key}`}
-                    onChange={(v) => handleUpdateBody(item.key, v)}
-                  />
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProject((prev) => ({
-                      ...prev,
-                      bodySliders: createDefaultBodySliders(),
-                    }))
-                  }
-                  className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                >
-                  Reset Body Proportions
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* 2. Procedural Head / Face Morph Targets */}
-          <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenSections((s) => ({ ...s, morphs: !s.morphs }))}
-              className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                Head / Face Morphs
-              </span>
-              {openSections.morphs ? (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
-            {openSections.morphs && (
-              <div className="p-3 space-y-2.5">
-                {FACE_MORPH_META.map((item) => (
-                  <StudioSlider
-                    key={item.key}
-                    label={item.label}
-                    value={project.faceMorphs[item.key]}
-                    min={-1}
-                    max={1}
-                    step={0.02}
-                    accentClass="accent-indigo-400"
-                    displayValue={`${project.faceMorphs[item.key] >= 0 ? "+" : ""}${Math.round(
-                      project.faceMorphs[item.key] * 100,
-                    )}%`}
-                    testId={`face-morph-${item.key}`}
-                    onChange={(v) => handleUpdateMorph(item.key, v)}
-                  />
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProject((prev) => ({
-                      ...prev,
-                      faceMorphs: createDefaultFaceMorphs(),
-                    }))
-                  }
-                  className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                >
-                  Reset Face Morphs
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* 3. RGB Skin Color Controller */}
-          <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenSections((s) => ({ ...s, skin: !s.skin }))}
-              className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <Palette className="h-3.5 w-3.5 text-amber-300" />
-                RGB Skin Color
-              </span>
-              {openSections.skin ? (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
-            {openSections.skin && (
-              <div className="p-3 space-y-2.5">
-                {/* Skin Preset Swatches */}
-                <div className="grid grid-cols-8 gap-1">
-                  {VROID_SKIN_SWATCHES.map((sw) => (
-                    <button
-                      key={sw.name}
-                      type="button"
-                      title={sw.name}
-                      data-testid={`skin-swatch-${sw.name.toLowerCase().replace(/\s+/g, "-")}`}
-                      onClick={() => handleUpdateSkin({ r: sw.r, g: sw.g, b: sw.b })}
-                      className={`h-6 rounded border transition-transform hover:scale-105 ${
-                        skinHex.toLowerCase() === sw.hex.toLowerCase()
-                          ? "border-cyan-400 ring-1 ring-cyan-400"
-                          : "border-white/15"
-                      }`}
-                      style={{ backgroundColor: sw.hex }}
+        {/* ================= RIGHT SIDEBAR: Body/Face OR Hair Calibration + Physics ================= */}
+        {workspaceMode === "hair" ? (
+          <HairRightSidebar
+            hair={project.hair}
+            basePreviewCanvas={hairMatCtrlRef.current?.baseCanvas ?? null}
+            highlightPreviewCanvas={hairMatCtrlRef.current?.highlightCanvas ?? null}
+            onUpdateHair={handleUpdateHair}
+            onResetPhysics={() => hairPhysicsRef.current.resetToRest()}
+          />
+        ) : (
+          <aside className="w-[300px] xl:w-[325px] shrink-0 border-l border-slate-800 bg-[#121622] overflow-y-auto p-3 space-y-3">
+            {/* 1. Body Proportions (Mixamo Bones + Child Counter-Scaling) */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenSections((s) => ({ ...s, body: !s.body }))}
+                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sliders className="h-3.5 w-3.5 text-cyan-400" />
+                  Body Proportions (Mixamo)
+                </span>
+                {openSections.body ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                )}
+              </button>
+              {openSections.body && (
+                <div className="p-3 space-y-2.5">
+                  {BODY_SLIDER_META.map((item) => (
+                    <StudioSlider
+                      key={item.key}
+                      label={item.label}
+                      value={project.bodySliders[item.key]}
+                      min={item.min}
+                      max={item.max}
+                      step={item.step}
+                      displayValue={`${Math.round(project.bodySliders[item.key] * 100)}%`}
+                      testId={`body-slider-${item.key}`}
+                      onChange={(v) => handleUpdateBody(item.key, v)}
                     />
                   ))}
-                </div>
-
-                {/* Color Picker + Hex */}
-                <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px]">
-                  <span className="text-slate-300 font-medium">Custom Skin Picker</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10px] text-slate-400 uppercase">
-                      {skinHex}
-                    </span>
-                    <input
-                      type="color"
-                      value={skinHex}
-                      onChange={(e) => {
-                        const rgb = hexToRgb(e.target.value);
-                        if (rgb) handleUpdateSkin(rgb);
-                      }}
-                      className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
-                    />
-                  </div>
-                </label>
-
-                <StudioSlider
-                  label="Red (R)"
-                  value={project.skinColor.r}
-                  min={0}
-                  max={255}
-                  step={1}
-                  accentClass="accent-rose-400"
-                  displayValue={`${Math.round(project.skinColor.r)}`}
-                  testId="skin-slider-r"
-                  onChange={(v) => handleUpdateSkin({ r: v })}
-                />
-                <StudioSlider
-                  label="Green (G)"
-                  value={project.skinColor.g}
-                  min={0}
-                  max={255}
-                  step={1}
-                  accentClass="accent-emerald-400"
-                  displayValue={`${Math.round(project.skinColor.g)}`}
-                  testId="skin-slider-g"
-                  onChange={(v) => handleUpdateSkin({ g: v })}
-                />
-                <StudioSlider
-                  label="Blue (B)"
-                  value={project.skinColor.b}
-                  min={0}
-                  max={255}
-                  step={1}
-                  accentClass="accent-sky-400"
-                  displayValue={`${Math.round(project.skinColor.b)}`}
-                  testId="skin-slider-b"
-                  onChange={(v) => handleUpdateSkin({ b: v })}
-                />
-
-                <div className="pt-1 border-t border-slate-800/80 space-y-2">
-                  <StudioSlider
-                    label="Tint Blend"
-                    value={project.skinColor.tintStrength}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    accentClass="accent-amber-400"
-                    displayValue={`${Math.round(project.skinColor.tintStrength * 100)}%`}
-                    onChange={(v) => handleUpdateSkin({ tintStrength: v })}
-                  />
-                  <StudioSlider
-                    label="Brightness"
-                    value={project.skinColor.brightness}
-                    min={-0.35}
-                    max={0.35}
-                    step={0.01}
-                    accentClass="accent-amber-400"
-                    displayValue={`${project.skinColor.brightness >= 0 ? "+" : ""}${Math.round(
-                      project.skinColor.brightness * 100,
-                    )}%`}
-                    onChange={(v) => handleUpdateSkin({ brightness: v })}
-                  />
-                  <StudioSlider
-                    label="Contrast"
-                    value={project.skinColor.contrast}
-                    min={-0.35}
-                    max={0.35}
-                    step={0.01}
-                    accentClass="accent-amber-400"
-                    displayValue={`${project.skinColor.contrast >= 0 ? "+" : ""}${Math.round(
-                      project.skinColor.contrast * 100,
-                    )}%`}
-                    onChange={(v) => handleUpdateSkin({ contrast: v })}
-                  />
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* 4. UV Face-Region Calibrator */}
-          <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenSections((s) => ({ ...s, uv: !s.uv }))}
-              className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
-                UV Face-Region Calibrator
-              </span>
-              {openSections.uv ? (
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-              )}
-            </button>
-            {openSections.uv && (
-              <div className="p-3 space-y-2.5">
-                {/* UV Mode & Auto-Detect Action */}
-                <div className="flex items-center gap-1.5">
-                  <div className="flex flex-1 rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[10px] font-semibold">
-                    <button
-                      type="button"
-                      data-testid="uv-mode-face-atlas"
-                      onClick={() => handleSwitchUvMode("face-atlas")}
-                      className={`flex-1 rounded-xs py-1 transition-colors ${
-                        project.uvCalibration.uvMode === "face-atlas"
-                          ? "bg-emerald-500 text-slate-950"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Face Atlas
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="uv-mode-original"
-                      onClick={() => handleSwitchUvMode("original")}
-                      className={`flex-1 rounded-xs py-1 transition-colors ${
-                        project.uvCalibration.uvMode === "original"
-                          ? "bg-emerald-500 text-slate-950"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Original UVs
-                    </button>
-                  </div>
                   <button
                     type="button"
-                    data-testid="auto-detect-uv-btn"
-                    onClick={handleAutoDetectFaceUvs}
-                    title="Auto-detect front-facing head UV bounds"
-                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                    onClick={() =>
+                      setProject((prev) => ({
+                        ...prev,
+                        bodySliders: createDefaultBodySliders(),
+                      }))
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
                   >
-                    <Wand2 className="h-3 w-3" />
-                    Auto
+                    Reset Body Proportions
                   </button>
                 </div>
+              )}
+            </section>
 
-                {/* Inline Miniature 2D UV Wireframe + Face Box Preview */}
-                <canvas
-                  ref={miniUvCanvasRef}
-                  width={260}
-                  height={260}
-                  className="w-full aspect-square rounded-lg border border-slate-800 bg-[#090c12]"
-                />
-
-                <div className="grid grid-cols-2 gap-2">
-                  <StudioSlider
-                    label="UV Center U"
-                    value={project.uvCalibration.u}
-                    min={0.05}
-                    max={0.95}
-                    step={0.005}
-                    accentClass="accent-emerald-400"
-                    onChange={(v) => handleUpdateUv({ u: v })}
-                  />
-                  <StudioSlider
-                    label="UV Center V"
-                    value={project.uvCalibration.v}
-                    min={0.05}
-                    max={0.95}
-                    step={0.005}
-                    accentClass="accent-emerald-400"
-                    onChange={(v) => handleUpdateUv({ v })}
-                  />
-                  <StudioSlider
-                    label="UV Width"
-                    value={project.uvCalibration.width}
-                    min={0.08}
-                    max={0.95}
-                    step={0.005}
-                    accentClass="accent-emerald-400"
-                    onChange={(v) => handleUpdateUv({ width: v })}
-                  />
-                  <StudioSlider
-                    label="UV Height"
-                    value={project.uvCalibration.height}
-                    min={0.08}
-                    max={0.95}
-                    step={0.005}
-                    accentClass="accent-emerald-400"
-                    onChange={(v) => handleUpdateUv({ height: v })}
-                  />
+            {/* 2. Procedural Head / Face Morph Targets */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenSections((s) => ({ ...s, morphs: !s.morphs }))}
+                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                  Head / Face Morphs
+                </span>
+                {openSections.morphs ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                )}
+              </button>
+              {openSections.morphs && (
+                <div className="p-3 space-y-2.5">
+                  {FACE_MORPH_META.map((item) => (
+                    <StudioSlider
+                      key={item.key}
+                      label={item.label}
+                      value={project.faceMorphs[item.key]}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      accentClass="accent-indigo-400"
+                      displayValue={`${project.faceMorphs[item.key] >= 0 ? "+" : ""}${Math.round(
+                        project.faceMorphs[item.key] * 100,
+                      )}%`}
+                      testId={`face-morph-${item.key}`}
+                      onChange={(v) => handleUpdateMorph(item.key, v)}
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProject((prev) => ({
+                        ...prev,
+                        faceMorphs: createDefaultFaceMorphs(),
+                      }))
+                    }
+                    className="w-full rounded border border-slate-700 bg-slate-800/70 py-1 text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+                  >
+                    Reset Face Morphs
+                  </button>
                 </div>
+              )}
+            </section>
 
-                <StudioSlider
-                  label="UV Rotation"
-                  value={project.uvCalibration.rotationDeg}
-                  min={-180}
-                  max={180}
-                  step={1}
-                  accentClass="accent-emerald-400"
-                  displayValue={`${Math.round(project.uvCalibration.rotationDeg)}°`}
-                  onChange={(v) => handleUpdateUv({ rotationDeg: v })}
-                />
+            {/* 3. RGB Skin Color Controller */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenSections((s) => ({ ...s, skin: !s.skin }))}
+                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Palette className="h-3.5 w-3.5 text-amber-300" />
+                  RGB Skin Color
+                </span>
+                {openSections.skin ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                )}
+              </button>
+              {openSections.skin && (
+                <div className="p-3 space-y-2.5">
+                  {/* Skin Preset Swatches */}
+                  <div className="grid grid-cols-8 gap-1">
+                    {VROID_SKIN_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.name}
+                        type="button"
+                        title={sw.name}
+                        data-testid={`skin-swatch-${sw.name.toLowerCase().replace(/\s+/g, "-")}`}
+                        onClick={() => handleUpdateSkin({ r: sw.r, g: sw.g, b: sw.b })}
+                        className={`h-6 rounded border transition-transform hover:scale-105 ${
+                          skinHex.toLowerCase() === sw.hex.toLowerCase()
+                            ? "border-cyan-400 ring-1 ring-cyan-400"
+                            : "border-white/15"
+                        }`}
+                        style={{ backgroundColor: sw.hex }}
+                      />
+                    ))}
+                  </div>
 
-                <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px] cursor-pointer">
-                  <span className="text-slate-300 font-medium">Flip V Vertically</span>
-                  <input
-                    type="checkbox"
-                    checked={project.uvCalibration.flipV}
-                    onChange={(e) => handleUpdateUv({ flipV: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-emerald-400"
+                  {/* Color Picker + Hex */}
+                  <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px]">
+                    <span className="text-slate-300 font-medium">Custom Skin Picker</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10px] text-slate-400 uppercase">
+                        {skinHex}
+                      </span>
+                      <input
+                        type="color"
+                        value={skinHex}
+                        onChange={(e) => {
+                          const rgb = hexToRgb(e.target.value);
+                          if (rgb) handleUpdateSkin(rgb);
+                        }}
+                        className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                      />
+                    </div>
+                  </label>
+
+                  <StudioSlider
+                    label="Red (R)"
+                    value={project.skinColor.r}
+                    min={0}
+                    max={255}
+                    step={1}
+                    accentClass="accent-rose-400"
+                    displayValue={`${Math.round(project.skinColor.r)}`}
+                    testId="skin-slider-r"
+                    onChange={(v) => handleUpdateSkin({ r: v })}
                   />
-                </label>
-              </div>
-            )}
-          </section>
-        </aside>
+                  <StudioSlider
+                    label="Green (G)"
+                    value={project.skinColor.g}
+                    min={0}
+                    max={255}
+                    step={1}
+                    accentClass="accent-emerald-400"
+                    displayValue={`${Math.round(project.skinColor.g)}`}
+                    testId="skin-slider-g"
+                    onChange={(v) => handleUpdateSkin({ g: v })}
+                  />
+                  <StudioSlider
+                    label="Blue (B)"
+                    value={project.skinColor.b}
+                    min={0}
+                    max={255}
+                    step={1}
+                    accentClass="accent-sky-400"
+                    displayValue={`${Math.round(project.skinColor.b)}`}
+                    testId="skin-slider-b"
+                    onChange={(v) => handleUpdateSkin({ b: v })}
+                  />
+
+                  <div className="pt-1 border-t border-slate-800/80 space-y-2">
+                    <StudioSlider
+                      label="Tint Blend"
+                      value={project.skinColor.tintStrength}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      accentClass="accent-amber-400"
+                      displayValue={`${Math.round(project.skinColor.tintStrength * 100)}%`}
+                      onChange={(v) => handleUpdateSkin({ tintStrength: v })}
+                    />
+                    <StudioSlider
+                      label="Brightness"
+                      value={project.skinColor.brightness}
+                      min={-0.35}
+                      max={0.35}
+                      step={0.01}
+                      accentClass="accent-amber-400"
+                      displayValue={`${project.skinColor.brightness >= 0 ? "+" : ""}${Math.round(
+                        project.skinColor.brightness * 100,
+                      )}%`}
+                      onChange={(v) => handleUpdateSkin({ brightness: v })}
+                    />
+                    <StudioSlider
+                      label="Contrast"
+                      value={project.skinColor.contrast}
+                      min={-0.35}
+                      max={0.35}
+                      step={0.01}
+                      accentClass="accent-amber-400"
+                      displayValue={`${project.skinColor.contrast >= 0 ? "+" : ""}${Math.round(
+                        project.skinColor.contrast * 100,
+                      )}%`}
+                      onChange={(v) => handleUpdateSkin({ contrast: v })}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* 4. UV Face-Region Calibrator */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpenSections((s) => ({ ...s, uv: !s.uv }))}
+                className="flex w-full items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
+                  UV Face-Region Calibrator
+                </span>
+                {openSections.uv ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                )}
+              </button>
+              {openSections.uv && (
+                <div className="p-3 space-y-2.5">
+                  {/* UV Mode & Auto-Detect Action */}
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex flex-1 rounded border border-slate-700 bg-[#0b0f17] p-0.5 text-[10px] font-semibold">
+                      <button
+                        type="button"
+                        data-testid="uv-mode-face-atlas"
+                        onClick={() => handleSwitchUvMode("face-atlas")}
+                        className={`flex-1 rounded-xs py-1 transition-colors ${
+                          project.uvCalibration.uvMode === "face-atlas"
+                            ? "bg-emerald-500 text-slate-950"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Face Atlas
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="uv-mode-original"
+                        onClick={() => handleSwitchUvMode("original")}
+                        className={`flex-1 rounded-xs py-1 transition-colors ${
+                          project.uvCalibration.uvMode === "original"
+                            ? "bg-emerald-500 text-slate-950"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        Original UVs
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="auto-detect-uv-btn"
+                      onClick={handleAutoDetectFaceUvs}
+                      title="Auto-detect front-facing head UV bounds"
+                      className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      Auto
+                    </button>
+                  </div>
+
+                  {/* Inline Miniature 2D UV Wireframe + Face Box Preview */}
+                  <canvas
+                    ref={miniUvCanvasRef}
+                    width={260}
+                    height={260}
+                    className="w-full aspect-square rounded-lg border border-slate-800 bg-[#090c12]"
+                  />
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <StudioSlider
+                      label="UV Center U"
+                      value={project.uvCalibration.u}
+                      min={0.05}
+                      max={0.95}
+                      step={0.005}
+                      accentClass="accent-emerald-400"
+                      onChange={(v) => handleUpdateUv({ u: v })}
+                    />
+                    <StudioSlider
+                      label="UV Center V"
+                      value={project.uvCalibration.v}
+                      min={0.05}
+                      max={0.95}
+                      step={0.005}
+                      accentClass="accent-emerald-400"
+                      onChange={(v) => handleUpdateUv({ v })}
+                    />
+                    <StudioSlider
+                      label="UV Width"
+                      value={project.uvCalibration.width}
+                      min={0.08}
+                      max={0.95}
+                      step={0.005}
+                      accentClass="accent-emerald-400"
+                      onChange={(v) => handleUpdateUv({ width: v })}
+                    />
+                    <StudioSlider
+                      label="UV Height"
+                      value={project.uvCalibration.height}
+                      min={0.08}
+                      max={0.95}
+                      step={0.005}
+                      accentClass="accent-emerald-400"
+                      onChange={(v) => handleUpdateUv({ height: v })}
+                    />
+                  </div>
+
+                  <StudioSlider
+                    label="UV Rotation"
+                    value={project.uvCalibration.rotationDeg}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    accentClass="accent-emerald-400"
+                    displayValue={`${Math.round(project.uvCalibration.rotationDeg)}°`}
+                    onChange={(v) => handleUpdateUv({ rotationDeg: v })}
+                  />
+
+                  <label className="flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2.5 py-1.5 text-[11px] cursor-pointer">
+                    <span className="text-slate-300 font-medium">Flip V Vertically</span>
+                    <input
+                      type="checkbox"
+                      checked={project.uvCalibration.flipV}
+                      onChange={(e) => handleUpdateUv({ flipV: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-emerald-400"
+                    />
+                  </label>
+                </div>
+              )}
+            </section>
+          </aside>
+        )}
       </div>
     </div>
   );

@@ -42,7 +42,9 @@
  *      and GLB/VRM export.
  */
 
-export type CameraPresetId = "full-body" | "head-face";
+import { createDefaultHairState, type HairProjectState } from "./hairPresets";
+
+export type CameraPresetId = "full-body" | "head-face" | "head-hair";
 
 export type ExpressionPresetId = "neutral" | "happy" | "angry" | "sad" | "surprised";
 
@@ -170,14 +172,7 @@ export interface FaceDecalItem {
   customImageDataUrl?: string;
 }
 
-/** Phase 2 forward-compatible empty schema slot (not implemented in Phase 1). */
-export interface HairExtensionSlot {
-  guides: ReadonlyArray<Record<string, unknown>>;
-  strands: ReadonlyArray<Record<string, unknown>>;
-  presets: ReadonlyArray<Record<string, unknown>>;
-}
-
-/** Phase 3 forward-compatible empty schema slot (not implemented in Phase 1). */
+/** Phase 3 forward-compatible empty schema slot (not implemented in Phase 1/2). */
 export interface RenderingExtensionSlot {
   shaderMode: "studio" | "toon";
   outlineWidth: number;
@@ -194,8 +189,8 @@ export interface CharacterProjectState {
   decals: FaceDecalItem[];
   activeExpression: ExpressionPresetId;
   cameraPreset: CameraPresetId;
-  /** Phase 2 extensibility hook (populated in Phase 2). */
-  hair: HairExtensionSlot;
+  /** Phase 2 VRoid-style 3D Hair state. */
+  hair: HairProjectState;
   /** Phase 3 extensibility hooks (populated in Phase 3). */
   outfits: ReadonlyArray<Record<string, unknown>>;
   accessories: ReadonlyArray<Record<string, unknown>>;
@@ -540,7 +535,7 @@ export function createDefaultProjectState(
     decals: createDefaultDecals(),
     activeExpression: "neutral",
     cameraPreset: "full-body",
-    hair: { guides: [], strands: [], presets: [] },
+    hair: createDefaultHairState(),
     outfits: [],
     accessories: [],
     rendering: { shaderMode: "studio", outlineWidth: 0 },

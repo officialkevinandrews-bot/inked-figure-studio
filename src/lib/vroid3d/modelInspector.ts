@@ -628,7 +628,11 @@ export function analyzeAndPrepareFaceUvs(
   let headVertexCount = 0;
 
   for (let i = 0; i < vertCount; i++) {
-    vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+    if (skinned) {
+      skinned.getVertexPosition(i, vTmp).applyMatrix4(mesh.matrixWorld);
+    } else {
+      vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+    }
     worldPos[i * 3] = vTmp.x;
     worldPos[i * 3 + 1] = vTmp.y;
     worldPos[i * 3 + 2] = vTmp.z;
@@ -773,7 +777,11 @@ export function analyzeAndPrepareFaceUvs(
   let totalFaceUvSamples = 0;
 
   for (let i = 0; i < finalVertCount; i++) {
-    vTmp.set(finalPos.getX(i), finalPos.getY(i), finalPos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+    if (skinned) {
+      skinned.getVertexPosition(i, vTmp).applyMatrix4(mesh.matrixWorld);
+    } else {
+      vTmp.set(finalPos.getX(i), finalPos.getY(i), finalPos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+    }
     finalWorld[i * 3] = vTmp.x;
     finalWorld[i * 3 + 1] = vTmp.y;
     finalWorld[i * 3 + 2] = vTmp.z;

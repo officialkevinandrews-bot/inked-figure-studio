@@ -14,10 +14,38 @@ import { computeDecalPlacements, presetsForCategory } from "./faceDecalComposito
 import {
   applyBodySliders,
   applyFaceMorphs,
+  applyHeadTestRotation,
   createRigAndMorphController,
   PROCEDURAL_MORPH_KEYS,
 } from "./rigAndMorphs";
 import { analyzeAndPrepareFaceUvs } from "./modelInspector";
+import {
+  computeHeadScalpFrame,
+  createDefaultHairGuides,
+  createFittedScalpCapGeometry,
+  evaluateGuideSurfacePoint,
+  projectPointOutsideScalp,
+  syncHairGroupToHead,
+} from "./hairGuides";
+import {
+  buildStrandGeometry,
+  convertProceduralToEditableStrands,
+  DEFAULT_PROCEDURAL_HAIR_PARAMS,
+  generateProceduralStrandsForGuide,
+  refineDrawnStrokeToStrand,
+  type HairCrossSection,
+} from "./hairSplineEngine";
+import { hslToRgb, parseHexToRgb, rgbToHexString, rgbToHsl } from "./hairMaterials";
+import { computeHeadTestRotation, DEFAULT_HAIR_PHYSICS, HairPhysicsSimulator } from "./hairPhysics";
+import {
+  applyHairPresetToState,
+  BUILTIN_HAIR_PRESETS,
+  createUserPresetFromState,
+  deleteSavedHairPreset,
+  exportHairPresetJson,
+  parseHairPresetJson,
+  renameSavedHairPreset,
+} from "./hairPresets";
 
 /** Builds a synthetic Mixamo-rigged humanoid SkinnedMesh for deterministic unit testing. */
 function buildSyntheticMixamoCharacter(fragmentedFaceUvs = false) {
@@ -167,8 +195,9 @@ describe("VRoid3D Phase 1 — projectState", () => {
     expect(state.faceMorphs.jawWidth).toBe(0);
     expect(state.layers.length).toBeGreaterThanOrEqual(2);
     expect(state.decals.length).toBeGreaterThanOrEqual(6);
-    // Extensible hooks exist without implementing Phase 2/3 features
-    expect(state.hair).toEqual({ guides: [], strands: [], presets: [] });
+    // Phase 2 default Shonen Spiky hair initialized + Phase 3 empty extensible slots preserved
+    expect(state.hair.activePresetId).toBe("preset-shonen-spiky");
+    expect(state.hair.guides).toHaveLength(4);
     expect(state.outfits).toEqual([]);
     expect(state.accessories).toEqual([]);
     expect(state.rendering.shaderMode).toBe("studio");
@@ -372,5 +401,216 @@ describe("VRoid3D Phase 1 — modelInspector Face UV auto-detection & Face Atlas
     }
     expect(maxBodyU).toBeLessThanOrEqual(0.49);
     expect(minFaceU).toBeGreaterThanOrEqual(0.52);
+  });
+});
+
+describe("VRoid3D Phase 2 — hairGuides & head anchoring", () => {
+  it("computes scalp anchor frame and tracks head scale/position across rigs cleanly", () => {
+    const { root, mesh, bones } = buildSyntheticMixamoCharacter(false);
+    const prep = analyzeAndPrepareFaceUvs(mesh, root);
+    const fakeDiag = {
+      modelName: "Synthetic",
+      format: "GLB",
+      totalVertices: mesh.geometry.attributes.position.count,
+      totalTriangles: 100,
+      meshCount: 1,
+      meshes: [],
+      boneCount: 20,
+      mixamoMappedCount: 20,
+      boneNames: [],
+      boneTree: [],
+      boundingBox: {
+        width: 0.5,
+        height: 1.8,
+        depth: 0.3,
+        min: [0, 0, 0] as [number, number, number],
+        max: [0, 1.8, 0] as [number, number, number],
+      },
+      uvBounds: null,
+      faceUvAnalysis: prep.analysis,
+    };
+
+    const frame = computeHeadScalpFrame(fakeDiag, bones.head, root);
+    expect(frame.unitRadius).toBeGreaterThan(0.05);
+    expect(frame.ellipsoid[0]).toBeGreaterThan(0.6);
+
+    const hairGroup = new THREE.Group();
+    syncHairGroupToHead(hairGroup, frame, 0);
+    const restY = hairGroup.position.y;
+    const restScaleX = hairGroup.scale.x;
+
+    // Head Scale morph / Head test rotation sync
+    const rigCtrl = createRigAndMorphController(root, mesh);
+    applyHeadTestRotation(
+      rigCtrl,
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.4),
+    );
+    syncHairGroupToHead(hairGroup, frame, 1.0);
+    expect(hairGroup.scale.x).toBeGreaterThan(restScaleX);
+    expect(hairGroup.position.y).toBeCloseTo(restY, 3);
+    expect(Math.abs(hairGroup.quaternion.y)).toBeGreaterThan(0.1);
+  });
+
+  it("pushes points outside scalp ellipsoid and evaluates guides & scalp cap geometry", () => {
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const inside = new THREE.Vector3(0.1, 0.2, 0.2);
+    const pushed = projectPointOutsideScalp(inside, ellipsoid, 0.05);
+    const normDist = Math.hypot(
+      pushed.x / ellipsoid[0],
+      pushed.y / ellipsoid[1],
+      pushed.z / ellipsoid[2],
+    );
+    expect(normDist).toBeGreaterThanOrEqual(1.049);
+
+    const guides = createDefaultHairGuides();
+    const backGuide = guides.find((g) => g.group === "back")!;
+    const midBack = evaluateGuideSurfacePoint(backGuide, 0.5, 0.6, ellipsoid, 1);
+    expect(midBack.z).toBeLessThan(0);
+
+    const capGeo = createFittedScalpCapGeometry(ellipsoid);
+    expect(capGeo.attributes.position.count).toBeGreaterThan(200);
+    expect(capGeo.index?.count ?? 0).toBeGreaterThan(300);
+  });
+});
+
+describe("VRoid3D Phase 2 — hairSplineEngine", () => {
+  it("extrudes valid diamond, crescent, and tube strand geometries with clean [0..1] UVs", () => {
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const guides = createDefaultHairGuides();
+    const generated = generateProceduralStrandsForGuide(
+      guides[0]!,
+      { ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs, strandCount: 4 },
+      ellipsoid,
+    );
+    expect(generated).toHaveLength(4);
+
+    const shapes: HairCrossSection[] = ["diamond", "crescent", "tube"];
+    for (const shape of shapes) {
+      const geo = buildStrandGeometry({ ...generated[0]!, crossSection: shape }, 1, undefined, 12);
+      const pos = geo.attributes.position;
+      const uv = geo.attributes.uv;
+      expect(pos.count).toBeGreaterThan(30);
+      expect(uv.count).toBe(pos.count);
+      for (let i = 0; i < uv.count; i++) {
+        expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
+        expect(uv.getX(i)).toBeLessThanOrEqual(1);
+        expect(uv.getY(i)).toBeGreaterThanOrEqual(0);
+        expect(uv.getY(i)).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it("converts procedural strands to editable strands and refines hand-drawn 3D strokes", () => {
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const guides = createDefaultHairGuides();
+    const proc = generateProceduralStrandsForGuide(
+      guides[0]!,
+      { ...DEFAULT_PROCEDURAL_HAIR_PARAMS.bangs, strandCount: 3 },
+      ellipsoid,
+    );
+    const editable = convertProceduralToEditableStrands(proc, 12345);
+    expect(editable).toHaveLength(3);
+    expect(editable.every((s) => s.source === "drawn")).toBe(true);
+
+    const rawStroke = [
+      new THREE.Vector3(0.1, 0.95, 0.4),
+      new THREE.Vector3(0.14, 0.65, 0.95),
+      new THREE.Vector3(0.18, 0.2, 1.05),
+      new THREE.Vector3(0.2, -0.1, 1.02),
+    ];
+    const drawn = refineDrawnStrokeToStrand(rawStroke, "bangs", ellipsoid, {
+      mirrorX: true,
+      crossSection: "diamond",
+    });
+    expect(drawn).not.toBeNull();
+    expect(drawn!.source).toBe("drawn");
+    expect(drawn!.mirrorX).toBe(true);
+    expect(drawn!.points).toHaveLength(7);
+  });
+});
+
+describe("VRoid3D Phase 2 — hairMaterials color calibration", () => {
+  it("converts RGB <-> HSL <-> Hex cleanly across hair colors", () => {
+    const rgb = parseHexToRgb("#3b82f6");
+    const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+    expect(hsl.h).toBeGreaterThan(200);
+    expect(hsl.h).toBeLessThan(230);
+    const backRgb = hslToRgb(hsl.h, hsl.s, hsl.l);
+    expect(Math.abs(backRgb.r - rgb.r)).toBeLessThanOrEqual(4);
+    expect(Math.abs(backRgb.g - rgb.g)).toBeLessThanOrEqual(4);
+    expect(Math.abs(backRgb.b - rgb.b)).toBeLessThanOrEqual(4);
+    expect(rgbToHexString(15, 118, 110)).toBe("#0f766e");
+  });
+});
+
+describe("VRoid3D Phase 2 — hairPhysics", () => {
+  it("simulates wind & head rotation displacement and resets losslessly to rest splines", () => {
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const guides = createDefaultHairGuides();
+    const strands = generateProceduralStrandsForGuide(
+      guides[2]!,
+      { ...DEFAULT_PROCEDURAL_HAIR_PARAMS.back, strandCount: 2 },
+      ellipsoid,
+    );
+    const strand = strands[0]!;
+    const mesh = new THREE.Mesh(
+      buildStrandGeometry(strand, 1, undefined, 16),
+      new THREE.MeshBasicMaterial(),
+    );
+    const sim = new HairPhysicsSimulator();
+    sim.syncChains([{ mesh, strand, mirrorSign: 1 }]);
+    expect(sim.getChainCount()).toBe(1);
+
+    const restTipY = strand.points[strand.points.length - 1]![1];
+    const restTipX = strand.points[strand.points.length - 1]![0];
+
+    const phys = {
+      ...DEFAULT_HAIR_PHYSICS,
+      windStrength: 1.0,
+      windDirectionDeg: 90,
+      headMotionMode: "turn" as const,
+    };
+    const headPos = new THREE.Vector3(0, 1.65, 0);
+    const headQuat = new THREE.Quaternion();
+
+    for (let f = 1; f <= 12; f++) {
+      computeHeadTestRotation(phys, f * 0.016, headQuat);
+      sim.step(0.016, f * 0.016, phys, headPos, headQuat, ellipsoid);
+    }
+
+    const liveChain = sim.getChainPositions(0)!;
+    const liveTip = liveChain[liveChain.length - 1]!;
+    expect(Math.hypot(liveTip.x - restTipX, liveTip.y - restTipY)).toBeGreaterThan(0.01);
+
+    sim.resetToRest();
+    const resetChain = sim.getChainPositions(0)!;
+    expect(resetChain[resetChain.length - 1]!.y).toBeCloseTo(restTipY, 5);
+  });
+});
+
+describe("VRoid3D Phase 2 — hairPresets", () => {
+  it("ships 5 valid built-in starter presets and supports save, rename, delete, and JSON import/export", () => {
+    expect(BUILTIN_HAIR_PRESETS).toHaveLength(5);
+    const state = applyHairPresetToState(BUILTIN_HAIR_PRESETS[2]!);
+    expect(state.activePresetId).toBe("preset-wolf-cut");
+
+    const custom = createUserPresetFromState("Custom Shonen", state, "preset-user-1");
+    expect(custom.isBuiltin).toBe(false);
+    expect(custom.name).toBe("Custom Shonen");
+
+    let list = [custom];
+    list = renameSavedHairPreset(list, "preset-user-1", "Cool Rival Cut");
+    expect(list[0]!.name).toBe("Cool Rival Cut");
+
+    const json = exportHairPresetJson(list[0]!);
+    const imported = parseHairPresetJson(json);
+    expect(imported.name).toBe("Cool Rival Cut");
+    expect(imported.isBuiltin).toBe(false);
+    expect(imported.guides.length).toBe(4);
+
+    expect(() => parseHairPresetJson("{bad-json")).toThrow();
+
+    list = deleteSavedHairPreset(list, "preset-user-1");
+    expect(list).toHaveLength(0);
   });
 });

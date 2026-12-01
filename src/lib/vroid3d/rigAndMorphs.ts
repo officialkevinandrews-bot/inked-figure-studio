@@ -615,3 +615,21 @@ export function applyFaceMorphs(controller: RigAndMorphController, morphs: FaceM
     }
   }
 }
+
+/**
+ * Applies a temporary Head Motion Test rotation relative to the Head bone's bind quaternion
+ * so Phase 2 spring/wind hair physics responsiveness can be previewed cleanly.
+ */
+export function applyHeadTestRotation(
+  controller: RigAndMorphController,
+  deltaQuat: THREE.Quaternion,
+): void {
+  const headEntry = controller.bonesByCanonical.get("Head");
+  if (!headEntry) return;
+  headEntry.bone.quaternion.copy(headEntry.restQuaternion).multiply(deltaQuat);
+  controller.root.updateMatrixWorld(true);
+  controller.root.traverse((o) => {
+    const sm = o as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton) sm.skeleton.update();
+  });
+}
