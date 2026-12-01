@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   ArrowDown,
   ArrowUp,
@@ -10,6 +11,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Film,
   FlipHorizontal2,
   Grid2x2,
   ImagePlus,
@@ -24,7 +26,9 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Save,
   Scissors,
+  Shirt,
   Sliders,
   Smile,
   Sparkles,
@@ -58,7 +62,11 @@ import {
   createRigAndMorphController,
   type RigAndMorphController,
 } from "@/lib/vroid3d/rigAndMorphs";
-import { FaceDecalCompositor, presetsForCategory } from "@/lib/vroid3d/faceDecalCompositor";
+import {
+  applyFacialAnimOverridesToDecals,
+  FaceDecalCompositor,
+  presetsForCategory,
+} from "@/lib/vroid3d/faceDecalCompositor";
 import {
   applyExpressionPresetToDecals,
   createDefaultBodySliders,
@@ -140,12 +148,76 @@ import {
   type HairLeftTab,
   type HairRightTab,
 } from "./hairUi";
+import {
+  applyMeshCulling,
+  computeEffectiveHiddenRegions,
+  createMeshCullingController,
+  disposeMeshCullingController,
+  type MeshCullingController,
+  type MeshCullingState,
+  type MeshCullingStats,
+} from "@/lib/vroid3d/meshCulling";
+import {
+  applyOutfitStarterSet,
+  buildOutfitGroupMeshes,
+  createEquippedOutfitItem,
+  getAutoHiddenRegionsForOutfits,
+  syncOutfitGroupToModel,
+  type EquippedOutfitItem,
+  type OutfitStarterSet,
+} from "@/lib/vroid3d/outfitSystem";
+import {
+  buildAccessoryGroupObjects,
+  createAccessoryFromCatalog,
+  syncAccessoriesToBones,
+  type AccessoryItemState,
+} from "@/lib/vroid3d/accessorySystem";
+import {
+  DEFAULT_RENDERING_SETTINGS,
+  ToonShaderController,
+  type RenderingSettings,
+} from "@/lib/vroid3d/toonShader";
+import {
+  evaluateFacialMotion,
+  evaluatePoseAndAnimation,
+  type AnimationPreviewState,
+  type PerformanceMetrics,
+} from "@/lib/vroid3d/animationPreview";
+import {
+  cloneCharacterProjectState,
+  deleteSavedCharacterProject,
+  loadSavedCharacterProjects,
+  parseCharacterProjectJson,
+  serializeCharacterProjectJson,
+  upsertSavedCharacterProject,
+  type SavedCharacterProjectEntry,
+} from "@/lib/vroid3d/projectIo";
+import {
+  exportCharacterBinary,
+  type ExportCharacterResult,
+  type ExportFormat,
+} from "@/lib/vroid3d/exporter";
+import {
+  ExportLeftSidebar,
+  ExportRightSidebar,
+  LookPoseLeftSidebar,
+  LookPoseRightSidebar,
+  OutfitsLeftSidebar,
+  OutfitsRightSidebar,
+} from "./phase3Ui";
 
 export interface Character3DStudioProps {
   elementCount?: number;
   onGoTab: (tab: "panels" | "create" | "scenes" | "pose") => void;
   onSwitchTo2D: () => void;
+  onSendToPoseStage?: (payload: {
+    name: string;
+    blob: Blob;
+    thumbnailDataUrl?: string;
+  }) => Promise<void> | void;
 }
+
+type WorkspaceSectionMode = "body" | "face" | "hair" | "outfits" | "look" | "export";
 
 type LeftTab = "decals" | "layers" | "inspector";
 
@@ -296,11 +368,12 @@ export function Character3DStudio({
   elementCount = 0,
   onGoTab,
   onSwitchTo2D,
+  onSendToPoseStage,
 }: Character3DStudioProps) {
   const [project, setProject] = useState<CharacterProjectState>(() =>
     createDefaultProjectState(DEFAULT_SHONEN_MODEL),
   );
-  const [workspaceMode, setWorkspaceMode] = useState<"body" | "face" | "hair">("face");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceSectionMode>("face");
   const [customModels, setCustomModels] = useState<CustomBaseModel[]>(() => loadBaseModels());
   const [leftTab, setLeftTab] = useState<LeftTab>("decals");
   const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("groups");
@@ -308,6 +381,26 @@ export function Character3DStudio({
   const [interactionMode, setInteractionMode] = useState<ViewportInteractionMode>("orbit");
   const [selectedDecalId, setSelectedDecalId] = useState<string>("decal-eyes");
   const [selectedStrandId, setSelectedStrandId] = useState<string | null>(null);
+  const [selectedOutfitId, setSelectedOutfitId] = useState<string | null>(null);
+  const [selectedAccessoryId, setSelectedAccessoryId] = useState<string | null>(null);
+  const [cullingStats, setCullingStats] = useState<MeshCullingStats | null>(null);
+  const [outfitTexVersion, setOutfitTexVersion] = useState<number>(0);
+  const [savedProjects, setSavedProjects] = useState<SavedCharacterProjectEntry[]>(() =>
+    loadSavedCharacterProjects(),
+  );
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState<boolean>(false);
+  const [lastExportResult, setLastExportResult] = useState<ExportCharacterResult | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [perfMetrics, setPerfMetrics] = useState<PerformanceMetrics>({
+    fps: 60,
+    drawCalls: 0,
+    triangles: 0,
+  });
+  const [globalHistoryCounts, setGlobalHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
   const [clickedProcStrand, setClickedProcStrand] = useState<{
     id: string;
     group: HairGroupId;
@@ -402,6 +495,15 @@ export function Character3DStudio({
 
   const inspectedRef = useRef<InspectedModelHandle | null>(null);
   const rigCtrlRef = useRef<RigAndMorphController | null>(null);
+  const meshCullCtrlRef = useRef<MeshCullingController | null>(null);
+  const toonCtrlRef = useRef<ToonShaderController | null>(null);
+  const customOutfitGlbCacheRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const customAccGlbCacheRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const outfitImageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const lastFacialKeyRef = useRef<string>("open|neutral");
+  const perfSampleRef = useRef<{ frames: number; accSec: number }>({ frames: 0, accSec: 0 });
+  const globalUndoStackRef = useRef<CharacterProjectState[]>([]);
+  const globalRedoStackRef = useRef<CharacterProjectState[]>([]);
   const miniUvCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayUvCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -411,7 +513,7 @@ export function Character3DStudio({
 
   const projectRef = useRef<CharacterProjectState>(project);
   projectRef.current = project;
-  const workspaceModeRef = useRef<"body" | "face" | "hair">(workspaceMode);
+  const workspaceModeRef = useRef<WorkspaceSectionMode>(workspaceMode);
   workspaceModeRef.current = workspaceMode;
   const interactionModeRef = useRef<ViewportInteractionMode>(interactionMode);
   interactionModeRef.current = interactionMode;
@@ -423,6 +525,34 @@ export function Character3DStudio({
   autoConvertOnClickRef.current = autoConvertOnClick;
   const popOutProcRef = useRef<((strand: HairStrandData) => void) | null>(null);
 
+  const syncGlobalHistoryCounts = useCallback(() => {
+    setGlobalHistoryCounts({
+      undo: globalUndoStackRef.current.length,
+      redo: globalRedoStackRef.current.length,
+    });
+  }, []);
+
+  const pushGlobalUndoSnapshot = useCallback(
+    (snapshot: CharacterProjectState) => {
+      globalUndoStackRef.current.push(cloneCharacterProjectState(snapshot));
+      if (globalUndoStackRef.current.length > 30) {
+        globalUndoStackRef.current.shift();
+      }
+      globalRedoStackRef.current = [];
+      syncGlobalHistoryCounts();
+    },
+    [syncGlobalHistoryCounts],
+  );
+
+  const syncToonToCurrentScene = useCallback((settings: RenderingSettings) => {
+    const vp = viewportCtrlRef.current;
+    const toon = toonCtrlRef.current;
+    if (!vp || !toon) return;
+    const roots: THREE.Object3D[] = [vp.characterRoot, vp.outfitGroup, vp.accessoryGroup];
+    if (hairStrandsGroupRef.current) roots.push(hairStrandsGroupRef.current);
+    if (scalpCapMeshRef.current) roots.push(scalpCapMeshRef.current);
+    toon.applyToScene(roots, settings);
+  }, []);
   const syncHistoryCounts = useCallback(() => {
     setHistoryCounts({
       undo: hairUndoStackRef.current.length,
@@ -479,18 +609,21 @@ export function Character3DStudio({
         layers: state.layers,
         decals: state.decals,
       });
+      toonCtrlRef.current?.syncMaterialTexturesFromSource();
       redrawUvPreviews();
     },
     [redrawUvPreviews],
   );
 
-  // 1. Mount Three.js Viewport + 2048x2048 Compositor + Phase 2 Hair Controllers once
+  // 1. Mount Three.js Viewport + 2048x2048 Compositor + Phase 2/3 Controllers once
   useEffect(() => {
     const host = viewportHostRef.current;
     if (!host) return;
     const vp = new VroidViewportController(host);
     const comp = new FaceDecalCompositor(vp.getMaxAnisotropy());
     const hairMat = new HairMaterialController(vp.getMaxAnisotropy());
+    const toonCtrl = new ToonShaderController(vp.scene);
+    toonCtrlRef.current = toonCtrl;
     comp.setOnImageLoaded(() => {
       recompositeTexture(projectRef.current);
     });
@@ -502,10 +635,13 @@ export function Character3DStudio({
     strandsGroup.name = "hairStrands";
     const guidesGroup = new THREE.Group();
     guidesGroup.name = "hairGuidesRoot";
+    guidesGroup.userData = { noToonShader: true, noOutline: true, noExport: true };
     const cageGroup = new THREE.Group();
     cageGroup.name = "sculptingCageRoot";
+    cageGroup.userData = { noToonShader: true, noOutline: true, noExport: true };
     const handlesGroup = new THREE.Group();
     handlesGroup.name = "strandHandlesRoot";
+    handlesGroup.userData = { noToonShader: true, noOutline: true, noExport: true };
 
     const drawGeo = new THREE.BufferGeometry();
     const drawMat = new THREE.LineBasicMaterial({
@@ -516,6 +652,7 @@ export function Character3DStudio({
     drawLine.visible = false;
     drawLine.frustumCulled = false;
     drawLine.renderOrder = 40;
+    drawLine.userData = { noToonShader: true, noOutline: true, noExport: true };
 
     const hoverGeo = new THREE.BufferGeometry();
     const hoverMat = new THREE.LineBasicMaterial({
@@ -528,6 +665,7 @@ export function Character3DStudio({
     hoverLine.visible = false;
     hoverLine.frustumCulled = false;
     hoverLine.renderOrder = 39;
+    hoverLine.userData = { noToonShader: true, noOutline: true, noExport: true };
 
     const drawPreviewMat = new THREE.MeshStandardMaterial({
       color: 0x67e8f9,
@@ -542,11 +680,13 @@ export function Character3DStudio({
     drawPreviewMesh.visible = false;
     drawPreviewMesh.frustumCulled = false;
     drawPreviewMesh.renderOrder = 37;
+    drawPreviewMesh.userData = { noToonShader: true, noOutline: true, noExport: true };
 
     const drawPreviewMirrorMesh = new THREE.Mesh(new THREE.BufferGeometry(), drawPreviewMat);
     drawPreviewMirrorMesh.visible = false;
     drawPreviewMirrorMesh.frustumCulled = false;
     drawPreviewMirrorMesh.renderOrder = 37;
+    drawPreviewMirrorMesh.userData = { noToonShader: true, noOutline: true, noExport: true };
 
     vp.hairGroup.add(
       strandsGroup,
@@ -568,7 +708,6 @@ export function Character3DStudio({
     hairMatCtrlRef.current = hairMat;
 
     const testDeltaQuat = new THREE.Quaternion();
-    const identityQuat = new THREE.Quaternion();
     const raycaster = new THREE.Raycaster();
     const worldPt = new THREE.Vector3();
     const localPt = new THREE.Vector3();
@@ -1233,24 +1372,29 @@ export function Character3DStudio({
       const st = projectRef.current;
       if (!frame || !rigCtrl) return;
 
-      // Apply manual Yaw/Pitch + Head Motion Test loop relative to bind pose
+      // 1. Evaluate Mixamo pose preset + breathing/wave cycle + joint adjustments
+      evaluatePoseAndAnimation(rigCtrl, st.animation, elapsedSec, vp.camera.position);
+
+      // 2. Apply manual Yaw/Pitch + Head Motion Test loop relative to bind pose if active in Hair
       const phys = st.hair.physics;
       const hasHeadTest =
-        phys.headMotionMode !== "still" ||
-        Math.abs(phys.manualHeadYawDeg) > 0.1 ||
-        Math.abs(phys.manualHeadPitchDeg) > 0.1;
+        workspaceModeRef.current === "hair" &&
+        (phys.headMotionMode !== "still" ||
+          Math.abs(phys.manualHeadYawDeg) > 0.1 ||
+          Math.abs(phys.manualHeadPitchDeg) > 0.1);
 
       if (hasHeadTest) {
         computeHeadTestRotation(phys, elapsedSec, testDeltaQuat);
         applyHeadTestRotation(rigCtrl, testDeltaQuat);
-      } else {
-        applyHeadTestRotation(rigCtrl, identityQuat);
       }
 
-      // Sync hairGroup to head bone live world transform
-      syncHairGroupToHead(vp.hairGroup, frame, st.faceMorphs.headWidth);
+      vp.characterRoot.updateMatrixWorld(true);
 
-      // Step real-time Verlet spring/wind physics, pinning any actively edited strand!
+      // 3. Synchronize Phase 3 outfits, head hair, bone accessories, Verlet physics, and outlines
+      syncOutfitGroupToModel(vp.outfitGroup, inspectedRef.current?.primaryMesh ?? null);
+      syncHairGroupToHead(vp.hairGroup, frame, st.faceMorphs.headWidth);
+      syncAccessoriesToBones(vp.accessoryGroup, rigCtrl, frame);
+
       if (!dragSessionRef.current || dragSessionRef.current.kind === "click-select") {
         hairPhysicsRef.current.step(
           dt,
@@ -1262,6 +1406,42 @@ export function Character3DStudio({
           workspaceModeRef.current === "hair" ? selectedStrandIdRef.current : null,
         );
       }
+
+      toonCtrlRef.current?.syncOutlines();
+
+      // 4. Drive transient Auto-Blink & Mouth Viseme overrides (paused while editing decals)
+      const blinkPhase =
+        workspaceModeRef.current === "face"
+          ? "open"
+          : evaluateFacialMotion(st.animation.autoBlink && st.animation.playing, elapsedSec);
+      const viseme = st.animation.viseme;
+      const facialKey = `${blinkPhase}|${viseme}`;
+      if (facialKey !== lastFacialKeyRef.current) {
+        lastFacialKeyRef.current = facialKey;
+        recompositeTexture({
+          skinColor: st.skinColor,
+          uvCalibration: st.uvCalibration,
+          layers: st.layers,
+          decals: applyFacialAnimOverridesToDecals(st.decals, blinkPhase, viseme),
+        });
+      }
+
+      // 5. Telemetry sample (throttled when Look & Pose tab is visible)
+      if (workspaceModeRef.current === "look") {
+        const ps = perfSampleRef.current;
+        ps.frames += 1;
+        ps.accSec += dt;
+        if (ps.accSec >= 0.45) {
+          const fps = Math.max(1, Math.round(ps.frames / ps.accSec));
+          ps.frames = 0;
+          ps.accSec = 0;
+          setPerfMetrics({
+            fps,
+            drawCalls: vp.renderer.info.render.calls,
+            triangles: vp.renderer.info.render.triangles,
+          });
+        }
+      }
     });
 
     const physSim = hairPhysicsRef.current;
@@ -1272,6 +1452,12 @@ export function Character3DStudio({
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
       }
+      if (meshCullCtrlRef.current) {
+        disposeMeshCullingController(meshCullCtrlRef.current);
+        meshCullCtrlRef.current = null;
+      }
+      toonCtrl.dispose();
+      toonCtrlRef.current = null;
       disposeObjectTree(vp.hairGroup);
       physSim.syncChains([]);
       comp.dispose();
@@ -1319,6 +1505,19 @@ export function Character3DStudio({
         const rigCtrl = createRigAndMorphController(handle.root, handle.primaryMesh);
         inspectedRef.current = handle;
         rigCtrlRef.current = rigCtrl;
+
+        // Dispose any prior mesh culling controller and attach fresh index-buffer controller
+        if (meshCullCtrlRef.current) {
+          disposeMeshCullingController(meshCullCtrlRef.current);
+          meshCullCtrlRef.current = null;
+        }
+        if (handle.primaryMesh) {
+          const cullCtrl = createMeshCullingController(handle.primaryMesh, handle.root);
+          (handle.primaryMesh.parent ?? handle.root).add(cullCtrl.hiddenPreviewMesh);
+          meshCullCtrlRef.current = cullCtrl;
+        } else {
+          setCullingStats(null);
+        }
 
         // Build head-anchored scalp frame for Phase 2 Hair Studio
         const headBone =
@@ -1660,8 +1859,11 @@ export function Character3DStudio({
       }
     }
 
-    // Re-sync wireframe state onto newly built hair meshes if Wire is active
+    // Re-sync wireframe state & toon shader materials onto newly built hair meshes
     vpSetWireframeOnHair(strandsGroup, showWireframe);
+    if (projectRef.current.rendering.shaderMode === "toon") {
+      syncToonToCurrentScene(projectRef.current.rendering);
+    }
   }, [
     project.hair.guides,
     project.hair.sculptingCage,
@@ -1677,7 +1879,107 @@ export function Character3DStudio({
     clickedProcStrand,
     showWireframe,
     modelVersion,
+    syncToonToCurrentScene,
   ]);
+
+  // 11. Phase 3: Build Body-Conforming Skinned Outfits + Sync Culling & Toon Materials
+  useEffect(() => {
+    const vp = viewportCtrlRef.current;
+    const handle = inspectedRef.current;
+    const rigCtrl = rigCtrlRef.current;
+    if (!vp || !handle || !handle.primaryMesh) return;
+
+    let cancelled = false;
+    for (const item of project.outfits.items) {
+      if (
+        item.customTextureDataUrl &&
+        !outfitImageCacheRef.current.has(item.customTextureDataUrl)
+      ) {
+        const img = new Image();
+        const url = item.customTextureDataUrl;
+        img.onload = () => {
+          outfitImageCacheRef.current.set(url, img);
+          if (!cancelled) setOutfitTexVersion((v) => v + 1);
+        };
+        img.src = url;
+      }
+    }
+
+    buildOutfitGroupMeshes(
+      vp.outfitGroup,
+      project.outfits.items,
+      handle.primaryMesh,
+      handle.root,
+      rigCtrl,
+      meshCullCtrlRef.current?.originalIndex ?? null,
+      outfitImageCacheRef.current,
+      customOutfitGlbCacheRef.current,
+    );
+
+    if (meshCullCtrlRef.current) {
+      const autoHidden = getAutoHiddenRegionsForOutfits(project.outfits.items);
+      const hiddenSet = computeEffectiveHiddenRegions(project.meshCulling, autoHidden);
+      setCullingStats(
+        applyMeshCulling(
+          meshCullCtrlRef.current,
+          hiddenSet,
+          project.meshCulling.previewHiddenWireframe,
+        ),
+      );
+    }
+
+    if (projectRef.current.rendering.shaderMode === "toon") {
+      syncToonToCurrentScene(projectRef.current.rendering);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    project.outfits,
+    project.bodySliders,
+    project.faceMorphs,
+    project.meshCulling,
+    outfitTexVersion,
+    modelVersion,
+    syncToonToCurrentScene,
+  ]);
+
+  // 12. Phase 3: Build Bone-Socketed Accessories + Sync Toon Materials
+  useEffect(() => {
+    const vp = viewportCtrlRef.current;
+    const rigCtrl = rigCtrlRef.current;
+    const frame = scalpFrameRef.current;
+    if (!vp || !rigCtrl) return;
+
+    buildAccessoryGroupObjects(
+      vp.accessoryGroup,
+      project.accessories,
+      frame,
+      rigCtrl,
+      customAccGlbCacheRef.current,
+    );
+
+    if (projectRef.current.rendering.shaderMode === "toon") {
+      syncToonToCurrentScene(projectRef.current.rendering);
+    }
+  }, [project.accessories, modelVersion, syncToonToCurrentScene]);
+
+  // 13. Phase 3: Apply Anime Toon Shader & Inverted-Hull Outline settings
+  useEffect(() => {
+    syncToonToCurrentScene(projectRef.current.rendering);
+  }, [
+    project.rendering.shaderMode,
+    project.rendering.celBands,
+    project.rendering.outlineEnabled,
+    modelVersion,
+    syncToonToCurrentScene,
+  ]);
+
+  useEffect(() => {
+    toonCtrlRef.current?.updateUniforms(project.rendering);
+    toonCtrlRef.current?.syncOutlines();
+  }, [project.rendering]);
 
   const diagnostics = inspectedRef.current?.diagnostics ?? null;
 
@@ -2008,10 +2310,29 @@ export function Character3DStudio({
     syncHistoryCounts();
   }, [syncHistoryCounts]);
 
-  // Ctrl+Z / Ctrl+Y Undo/Redo hotkeys in Hair Editor
+  const handleGlobalUndo = useCallback(() => {
+    const snap = globalUndoStackRef.current.pop();
+    if (!snap) return;
+    globalRedoStackRef.current.push(cloneCharacterProjectState(projectRef.current));
+    const next = cloneCharacterProjectState(snap);
+    projectRef.current = next;
+    setProject(next);
+    syncGlobalHistoryCounts();
+  }, [syncGlobalHistoryCounts]);
+
+  const handleGlobalRedo = useCallback(() => {
+    const snap = globalRedoStackRef.current.pop();
+    if (!snap) return;
+    globalUndoStackRef.current.push(cloneCharacterProjectState(projectRef.current));
+    const next = cloneCharacterProjectState(snap);
+    projectRef.current = next;
+    setProject(next);
+    syncGlobalHistoryCounts();
+  }, [syncGlobalHistoryCounts]);
+
+  // Ctrl+Z / Ctrl+Y Undo/Redo hotkeys (Hair stack in Hair Editor, Global stack elsewhere)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (workspaceModeRef.current !== "hair") return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -2027,15 +2348,17 @@ export function Character3DStudio({
       const key = e.key.toLowerCase();
       if (key === "z" && !e.shiftKey) {
         e.preventDefault();
-        handleUndoHair();
+        if (workspaceModeRef.current === "hair") handleUndoHair();
+        else handleGlobalUndo();
       } else if (key === "y" || (key === "z" && e.shiftKey)) {
         e.preventDefault();
-        handleRedoHair();
+        if (workspaceModeRef.current === "hair") handleRedoHair();
+        else handleGlobalRedo();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndoHair, handleRedoHair]);
+  }, [handleUndoHair, handleRedoHair, handleGlobalUndo, handleGlobalRedo]);
 
   const handlePopOutProceduralStrand = useCallback(
     (procStrand: HairStrandData) => {
@@ -2228,6 +2551,345 @@ export function Character3DStudio({
     handleApplyHairPreset(parsed);
   };
 
+  // ==================== PHASE 3 HANDLERS ====================
+  const updateProjectWithUndo = useCallback(
+    (updater: (prev: CharacterProjectState) => CharacterProjectState) => {
+      pushGlobalUndoSnapshot(projectRef.current);
+      setProject((prev) => updater(prev));
+    },
+    [pushGlobalUndoSnapshot],
+  );
+
+  const handleApplyStarterSet = (set: OutfitStarterSet) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      outfits: applyOutfitStarterSet(set),
+    }));
+    const first = applyOutfitStarterSet(set).items[0];
+    setSelectedOutfitId(first?.instanceId ?? null);
+  };
+
+  const handleStripAllOutfits = () => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      outfits: { activeSetId: null, items: [] },
+    }));
+    setSelectedOutfitId(null);
+  };
+
+  const handleToggleCatalogOutfit = (catalogId: string) => {
+    let newlySelected: string | null = null;
+    updateProjectWithUndo((prev) => {
+      const exists = prev.outfits.items.find((i) => i.itemId === catalogId);
+      if (exists) {
+        return {
+          ...prev,
+          outfits: {
+            activeSetId: null,
+            items: prev.outfits.items.filter((i) => i.itemId !== catalogId),
+          },
+        };
+      }
+      const created = createEquippedOutfitItem(catalogId);
+      if (!created) return prev;
+      newlySelected = created.instanceId;
+      return {
+        ...prev,
+        outfits: {
+          activeSetId: null,
+          items: [...prev.outfits.items.filter((i) => i.slot !== created.slot), created],
+        },
+      };
+    });
+    if (newlySelected) setSelectedOutfitId(newlySelected);
+  };
+
+  const handleUpdateOutfitItem = (instanceId: string, patch: Partial<EquippedOutfitItem>) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      outfits: {
+        ...prev.outfits,
+        items: prev.outfits.items.map((item) =>
+          item.instanceId === instanceId ? { ...item, ...patch } : item,
+        ),
+      },
+    }));
+  };
+
+  const handleRemoveOutfitItem = (instanceId: string) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      outfits: {
+        ...prev.outfits,
+        activeSetId: null,
+        items: prev.outfits.items.filter((i) => i.instanceId !== instanceId),
+      },
+    }));
+  };
+
+  const handleUploadCustomOutfitGlb = async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const loader = new GLTFLoader();
+      const gltf = await loader.parseAsync(buf, "");
+      const fileKey = `custom-outfit-${Date.now()}`;
+      customOutfitGlbCacheRef.current.set(fileKey, gltf.scene);
+      const customItem: EquippedOutfitItem = {
+        instanceId: `outfit-${fileKey}`,
+        itemId: fileKey,
+        name: file.name.replace(/\.[^.]+$/, "").slice(0, 24) || "Custom Outfit",
+        slot: "outerwear",
+        visible: true,
+        primaryColor: "#cbd5e1",
+        secondaryColor: "#38bdf8",
+        pattern: "solid",
+        patternScale: 1,
+        roughness: 0.72,
+        layerOffsetMm: 0,
+        customGlbFileKey: fileKey,
+      };
+      updateProjectWithUndo((prev) => ({
+        ...prev,
+        outfits: { activeSetId: null, items: [...prev.outfits.items, customItem] },
+      }));
+      setSelectedOutfitId(customItem.instanceId);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load custom outfit GLB.");
+    }
+  };
+
+  const handleUpdateMeshCulling = (updater: (prev: MeshCullingState) => MeshCullingState) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      meshCulling: updater(prev.meshCulling),
+    }));
+  };
+
+  const handleAddBuiltinAccessory = (catalogId: string) => {
+    const created = createAccessoryFromCatalog(catalogId);
+    if (!created) return;
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      accessories: [...prev.accessories, created],
+    }));
+    setSelectedAccessoryId(created.id);
+  };
+
+  const handleUploadCustomAccessoryGlb = async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const loader = new GLTFLoader();
+      const gltf = await loader.parseAsync(buf, "");
+      const fileKey = `custom-acc-${Date.now()}`;
+      customAccGlbCacheRef.current.set(fileKey, gltf.scene);
+      const acc: AccessoryItemState = {
+        id: `acc-${fileKey}`,
+        catalogId: fileKey,
+        name: file.name.replace(/\.[^.]+$/, "").slice(0, 22) || "GLB Accessory",
+        visible: true,
+        socket: "Head",
+        position: [0, 0.04, 0.06],
+        rotationDeg: [0, 0, 0],
+        scale: 1,
+        mirrorX: false,
+        primaryColor: "#38bdf8",
+        secondaryColor: "#1e293b",
+        metalness: 0.35,
+        roughness: 0.45,
+        customGlbFileKey: fileKey,
+      };
+      updateProjectWithUndo((prev) => ({
+        ...prev,
+        accessories: [...prev.accessories, acc],
+      }));
+      setSelectedAccessoryId(acc.id);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load custom accessory GLB.");
+    }
+  };
+
+  const handleUpdateAccessory = (id: string, patch: Partial<AccessoryItemState>) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      accessories: prev.accessories.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+    }));
+  };
+
+  const handleDuplicateAccessory = (id: string) => {
+    const src = project.accessories.find((a) => a.id === id);
+    if (!src) return;
+    const copy: AccessoryItemState = {
+      ...src,
+      id: `acc-copy-${Date.now()}`,
+      name: `${src.name} Copy`,
+      position: [src.position[0] + 0.025, src.position[1], src.position[2]],
+      rotationDeg: [...src.rotationDeg] as [number, number, number],
+    };
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      accessories: [...prev.accessories, copy],
+    }));
+    setSelectedAccessoryId(copy.id);
+  };
+
+  const handleDeleteAccessory = (id: string) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      accessories: prev.accessories.filter((a) => a.id !== id),
+    }));
+  };
+
+  const handleUpdateRendering = (patch: Partial<RenderingSettings>) => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      rendering: { ...prev.rendering, ...patch },
+    }));
+  };
+
+  const handleResetRendering = () => {
+    updateProjectWithUndo((prev) => ({
+      ...prev,
+      rendering: { ...DEFAULT_RENDERING_SETTINGS },
+    }));
+  };
+
+  const handleUpdateAnimation = (
+    updater: (prev: AnimationPreviewState) => AnimationPreviewState,
+  ) => {
+    setProject((prev) => ({
+      ...prev,
+      animation: updater(prev.animation),
+    }));
+  };
+
+  const captureThumbnailDataUrl = (): string | undefined => {
+    const vp = viewportCtrlRef.current;
+    if (!vp) return undefined;
+    try {
+      vp.renderer.render(vp.scene, vp.camera);
+      return vp.renderer.domElement.toDataURL("image/png");
+    } catch {
+      return undefined;
+    }
+  };
+
+  const handleSaveProjectToLibrary = () => {
+    const id = activeProjectId || `vroid3d-proj-${Date.now()}`;
+    const name = project.projectName.trim() || `${project.modelSource.name} Character`;
+    const entry: SavedCharacterProjectEntry = {
+      id,
+      name,
+      updatedAt: Date.now(),
+      modelName: project.modelSource.name,
+      thumbnailDataUrl: captureThumbnailDataUrl(),
+      state: cloneCharacterProjectState({ ...project, projectName: name }),
+    };
+    const nextList = upsertSavedCharacterProject(entry);
+    setSavedProjects(nextList);
+    setActiveProjectId(id);
+  };
+
+  const handleDownloadProjectJson = () => {
+    const json = serializeCharacterProjectJson(project);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(project.projectName || "character").toLowerCase().replace(/[^a-z0-9-_]+/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportProjectJson = (jsonText: string) => {
+    try {
+      const parsed = parseCharacterProjectJson(jsonText, project.modelSource);
+      pushGlobalUndoSnapshot(projectRef.current);
+      setProject(parsed);
+      setExportError(null);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Invalid character JSON file.");
+    }
+  };
+
+  const handleLoadSavedProject = (entry: SavedCharacterProjectEntry) => {
+    pushGlobalUndoSnapshot(projectRef.current);
+    setProject(cloneCharacterProjectState(entry.state));
+    setActiveProjectId(entry.id);
+    setExportError(null);
+  };
+
+  const handleDeleteSavedProject = (id: string) => {
+    const next = deleteSavedCharacterProject(id);
+    setSavedProjects(next);
+    if (activeProjectId === id) setActiveProjectId(null);
+  };
+
+  const runBinaryExport = async (format: ExportFormat): Promise<ExportCharacterResult | null> => {
+    const vp = viewportCtrlRef.current;
+    if (!vp) return null;
+    setExportBusy(true);
+    setExportError(null);
+    try {
+      const res = await exportCharacterBinary({
+        format,
+        fileNameBase: project.vrmMeta.title || project.projectName || project.modelSource.name,
+        vrmMeta: project.vrmMeta,
+        characterRoot: vp.characterRoot,
+        hairGroup: vp.hairGroup,
+        outfitGroup: vp.outfitGroup,
+        accessoryGroup: vp.accessoryGroup,
+        rigCtrl: rigCtrlRef.current,
+        currentShaderMode: project.rendering.shaderMode,
+        setShaderModeForExport: (mode) =>
+          syncToonToCurrentScene({ ...project.rendering, shaderMode: mode }),
+        restorePoseAndSync: () => {
+          const rig = rigCtrlRef.current;
+          const frame = scalpFrameRef.current;
+          if (rig) {
+            evaluatePoseAndAnimation(rig, projectRef.current.animation, 0, vp.camera.position);
+            vp.characterRoot.updateMatrixWorld(true);
+            syncOutfitGroupToModel(vp.outfitGroup, inspectedRef.current?.primaryMesh ?? null);
+            if (frame) {
+              syncHairGroupToHead(vp.hairGroup, frame, projectRef.current.faceMorphs.headWidth);
+              syncAccessoriesToBones(vp.accessoryGroup, rig, frame);
+            }
+          }
+          toonCtrlRef.current?.syncOutlines();
+        },
+      });
+      setLastExportResult(res);
+      return res;
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "3D export failed.");
+      return null;
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleExportBinaryDownload = async (format: ExportFormat) => {
+    const res = await runBinaryExport(format);
+    if (!res) return;
+    const url = URL.createObjectURL(res.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = res.fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSendToPoseStage = async () => {
+    if (!onSendToPoseStage) return;
+    const thumb = captureThumbnailDataUrl();
+    const res = await runBinaryExport("glb");
+    if (!res) return;
+    await onSendToPoseStage({
+      name: project.vrmMeta.title || project.projectName || `${project.modelSource.name} 3D`,
+      blob: res.blob,
+      thumbnailDataUrl: thumb,
+    });
+  };
+
   const selectedEditableStrand = useMemo(
     () => project.hair.editableStrands.find((s) => s.id === selectedStrandId) ?? null,
     [project.hair.editableStrands, selectedStrandId],
@@ -2236,7 +2898,7 @@ export function Character3DStudio({
   const skinHex = rgbToHex(project.skinColor.r, project.skinColor.g, project.skinColor.b);
   const visualLayersTopDown = useMemo(() => [...project.layers].reverse(), [project.layers]);
 
-  const switchSectionMode = (nextMode: "body" | "face" | "hair") => {
+  const switchSectionMode = (nextMode: WorkspaceSectionMode) => {
     setWorkspaceMode(nextMode);
     setClickedProcStrand(null);
     if (nextMode === "body") {
@@ -2247,10 +2909,13 @@ export function Character3DStudio({
       setInteractionMode("orbit");
       if (leftTab === "inspector") setLeftTab("decals");
       handleCameraPreset("head-face");
-    } else {
+    } else if (nextMode === "hair") {
       setInteractionMode("select-edit");
       setHairRightTab("shape");
       handleCameraPreset("head-hair");
+    } else {
+      setInteractionMode("orbit");
+      handleCameraPreset("full-body");
     }
   };
 
@@ -2290,7 +2955,7 @@ export function Character3DStudio({
           </h1>
           <span className="hidden md:inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
             <Sparkles className="h-3 w-3" />
-            3D Studio · Phase 1–2
+            3D Studio · Phase 1–3
           </span>
         </div>
 
@@ -2391,20 +3056,20 @@ export function Character3DStudio({
         </div>
       </header>
 
-      {/* Primary 3D Studio Section Bar (VRoid-style clear separation: Body | Face & Skin | Hair Editor) */}
+      {/* Primary 3D Studio Section Bar (6 clean tabs + Global Undo/Redo) */}
       <div
         role="tablist"
         aria-label="3D Studio Sections"
-        className="flex items-center justify-between gap-2 border-b border-slate-800 bg-[#0e121c] px-3 py-1.5 shrink-0"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0e121c] px-3 py-1.5 shrink-0"
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
           <button
             type="button"
             role="tab"
             aria-selected={workspaceMode === "body"}
             data-testid="workspace-mode-body"
             onClick={() => switchSectionMode("body")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
               workspaceMode === "body"
                 ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200 shadow-sm"
                 : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white hover:border-slate-700"
@@ -2419,14 +3084,14 @@ export function Character3DStudio({
             aria-selected={workspaceMode === "face"}
             data-testid="workspace-mode-face"
             onClick={() => switchSectionMode("face")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
               workspaceMode === "face"
                 ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200 shadow-sm"
                 : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white hover:border-slate-700"
             }`}
           >
             <Smile className="h-3.5 w-3.5" />
-            Face & Skin
+            Face &amp; Skin
           </button>
           <button
             type="button"
@@ -2434,40 +3099,118 @@ export function Character3DStudio({
             aria-selected={workspaceMode === "hair"}
             data-testid="workspace-mode-hair"
             onClick={() => switchSectionMode("hair")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
               workspaceMode === "hair"
                 ? "border-indigo-400 bg-indigo-500 text-white shadow-sm"
                 : "border-slate-800 bg-[#141926] text-slate-300 hover:text-white hover:border-indigo-400/50"
             }`}
           >
             <Scissors className="h-3.5 w-3.5" />
-            Hair Editor
-            <span className="rounded bg-black/25 px-1.5 py-0.2 text-[9px] font-mono">
-              {project.hair.editableStrands.length > 0
-                ? `${project.hair.editableStrands.length} custom`
-                : "VRoid 3D"}
-            </span>
+            Hair
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "outfits"}
+            data-testid="workspace-mode-outfits"
+            onClick={() => switchSectionMode("outfits")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
+              workspaceMode === "outfits"
+                ? "border-fuchsia-400/80 bg-fuchsia-500/20 text-fuchsia-100 shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-300 hover:text-white hover:border-fuchsia-400/50"
+            }`}
+          >
+            <Shirt className="h-3.5 w-3.5" />
+            Outfits &amp; Accs
+            {project.outfits.items.length > 0 && (
+              <span className="rounded bg-black/30 px-1.5 py-0.2 text-[9px] font-mono">
+                {project.outfits.items.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "look"}
+            data-testid="workspace-mode-look"
+            onClick={() => switchSectionMode("look")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
+              workspaceMode === "look"
+                ? "border-amber-400/80 bg-amber-500/20 text-amber-100 shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-300 hover:text-white hover:border-amber-400/50"
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" />
+            Look &amp; Pose
+            {project.rendering.shaderMode === "toon" && (
+              <span className="rounded bg-amber-400/30 px-1 py-0.2 text-[9px] font-bold text-amber-200">
+                Toon
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === "export"}
+            data-testid="workspace-mode-export"
+            onClick={() => switchSectionMode("export")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap ${
+              workspaceMode === "export"
+                ? "border-emerald-400/80 bg-emerald-500/20 text-emerald-100 shadow-sm"
+                : "border-slate-800 bg-[#141926] text-slate-300 hover:text-white hover:border-emerald-400/50"
+            }`}
+          >
+            <Save className="h-3.5 w-3.5" />
+            Save &amp; Export
           </button>
         </div>
 
-        <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-400">
-          {workspaceMode === "hair" ? (
-            <span>
-              Click any lock to edit its 3D spline · Switch to{" "}
-              <span className="text-cyan-300 font-semibold">Freehand Brush</span> to draw new
-              strands
-            </span>
-          ) : workspaceMode === "body" ? (
-            <span>Adjust Mixamo body proportions & inspect bone/mesh diagnostics</span>
-          ) : (
-            <span>Customize expression decals, layers, face morphs, skin tone & UVs</span>
-          )}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center rounded-md border border-slate-800 bg-[#141926] p-0.5">
+            <button
+              type="button"
+              data-testid="global-undo-btn"
+              disabled={globalHistoryCounts.undo === 0}
+              onClick={handleGlobalUndo}
+              title={`Global Undo (Ctrl+Z) · ${globalHistoryCounts.undo}`}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:text-white disabled:opacity-30"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span className="hidden sm:inline">Undo</span>
+            </button>
+            <button
+              type="button"
+              data-testid="global-redo-btn"
+              disabled={globalHistoryCounts.redo === 0}
+              onClick={handleGlobalRedo}
+              title={`Global Redo (Ctrl+Y) · ${globalHistoryCounts.redo}`}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:text-white disabled:opacity-30"
+            >
+              <Redo2 className="h-3 w-3" />
+              <span className="hidden sm:inline">Redo</span>
+            </button>
+          </div>
+          <div className="hidden xl:flex items-center gap-2 text-[11px] text-slate-400">
+            {workspaceMode === "hair" ? (
+              <span>Click any lock to sculpt in 3D or draw strands</span>
+            ) : workspaceMode === "outfits" ? (
+              <span>Equip outfits, hide covered body regions &amp; socket accessories</span>
+            ) : workspaceMode === "look" ? (
+              <span>Switch Anime Toon shader &amp; preview poses, auto-blink &amp; visemes</span>
+            ) : workspaceMode === "export" ? (
+              <span>Save JSON, export rigged GLB/VRM, or send directly to Pose &amp; Stage</span>
+            ) : workspaceMode === "body" ? (
+              <span>Adjust Mixamo body proportions &amp; inspect bone/mesh diagnostics</span>
+            ) : (
+              <span>Customize expression decals, layers, face morphs, skin tone &amp; UVs</span>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Main 3-Pane Studio Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* ================= LEFT SIDEBAR: Hair Outliner OR Body/Face Inspector ================= */}
+        {/* ================= LEFT SIDEBAR ================= */}
         {workspaceMode === "hair" ? (
           <HairLeftSidebar
             hair={project.hair}
@@ -2502,6 +3245,39 @@ export function Character3DStudio({
             onDeleteUserPreset={handleDeleteUserHairPreset}
             onExportPresetJson={handleExportHairPresetJson}
             onImportPresetJson={handleImportHairPresetJson}
+          />
+        ) : workspaceMode === "outfits" ? (
+          <OutfitsLeftSidebar
+            outfits={project.outfits}
+            meshCulling={project.meshCulling}
+            cullingStats={cullingStats}
+            selectedOutfitId={selectedOutfitId}
+            onApplyStarterSet={handleApplyStarterSet}
+            onStripAllOutfits={handleStripAllOutfits}
+            onToggleCatalogOutfit={handleToggleCatalogOutfit}
+            onSelectEquippedOutfit={setSelectedOutfitId}
+            onUploadCustomOutfitGlb={handleUploadCustomOutfitGlb}
+            onUpdateMeshCulling={handleUpdateMeshCulling}
+          />
+        ) : workspaceMode === "look" ? (
+          <LookPoseLeftSidebar
+            rendering={project.rendering}
+            metrics={perfMetrics}
+            cullingStats={cullingStats}
+            onUpdateRendering={handleUpdateRendering}
+            onResetRendering={handleResetRendering}
+          />
+        ) : workspaceMode === "export" ? (
+          <ExportLeftSidebar
+            projectName={project.projectName}
+            savedProjects={savedProjects}
+            activeProjectId={activeProjectId}
+            onChangeProjectName={(name) => setProject((prev) => ({ ...prev, projectName: name }))}
+            onSaveToLibrary={handleSaveProjectToLibrary}
+            onDownloadProjectJson={handleDownloadProjectJson}
+            onImportProjectJson={handleImportProjectJson}
+            onLoadSavedProject={handleLoadSavedProject}
+            onDeleteSavedProject={handleDeleteSavedProject}
           />
         ) : (
           <aside className="w-[300px] xl:w-[325px] shrink-0 border-r border-slate-800 bg-[#121622] flex flex-col min-h-0">
@@ -3622,7 +4398,7 @@ export function Character3DStudio({
           )}
         </main>
 
-        {/* ================= RIGHT SIDEBAR: Body OR Face & Skin OR Hair Inspector ================= */}
+        {/* ================= RIGHT SIDEBAR ================= */}
         {workspaceMode === "hair" ? (
           <HairRightSidebar
             hair={project.hair}
@@ -3643,6 +4419,42 @@ export function Character3DStudio({
             onConvertProceduralToEditable={handleConvertProceduralToEditable}
             onResetSculptingCage={handleResetSculptingCage}
             onResetPhysics={() => hairPhysicsRef.current.resetToRest()}
+          />
+        ) : workspaceMode === "outfits" ? (
+          <OutfitsRightSidebar
+            outfits={project.outfits}
+            accessories={project.accessories}
+            selectedOutfitId={selectedOutfitId}
+            selectedAccessoryId={selectedAccessoryId}
+            onSelectOutfitId={setSelectedOutfitId}
+            onUpdateOutfitItem={handleUpdateOutfitItem}
+            onRemoveOutfitItem={handleRemoveOutfitItem}
+            onAddBuiltinAccessory={handleAddBuiltinAccessory}
+            onUploadCustomAccessoryGlb={handleUploadCustomAccessoryGlb}
+            onSelectAccessory={setSelectedAccessoryId}
+            onUpdateAccessory={handleUpdateAccessory}
+            onDuplicateAccessory={handleDuplicateAccessory}
+            onDeleteAccessory={handleDeleteAccessory}
+          />
+        ) : workspaceMode === "look" ? (
+          <LookPoseRightSidebar
+            animation={project.animation}
+            onUpdateAnimation={handleUpdateAnimation}
+          />
+        ) : workspaceMode === "export" ? (
+          <ExportRightSidebar
+            vrmMeta={project.vrmMeta}
+            exportBusy={exportBusy}
+            lastExportResult={lastExportResult}
+            exportError={exportError}
+            onUpdateVrmMeta={(patch) =>
+              setProject((prev) => ({
+                ...prev,
+                vrmMeta: { ...prev.vrmMeta, ...patch },
+              }))
+            }
+            onExportBinary={handleExportBinaryDownload}
+            onSendToPoseStage={handleSendToPoseStage}
           />
         ) : (
           <aside className="w-[300px] xl:w-[325px] shrink-0 border-l border-slate-800 bg-[#121622] overflow-y-auto p-3 space-y-3">

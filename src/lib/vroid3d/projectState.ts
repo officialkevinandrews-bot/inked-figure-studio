@@ -43,6 +43,11 @@
  */
 
 import { createDefaultHairState, type HairProjectState } from "./hairPresets";
+import { createDefaultMeshCullingState, type MeshCullingState } from "./meshCulling";
+import { createDefaultOutfitState, type OutfitProjectState } from "./outfitSystem";
+import type { AccessoryItemState } from "./accessorySystem";
+import { DEFAULT_RENDERING_SETTINGS, type RenderingSettings } from "./toonShader";
+import { createDefaultAnimationState, type AnimationPreviewState } from "./animationPreview";
 
 export type CameraPresetId = "full-body" | "head-face" | "head-hair";
 
@@ -172,14 +177,25 @@ export interface FaceDecalItem {
   customImageDataUrl?: string;
 }
 
-/** Phase 3 forward-compatible empty schema slot (not implemented in Phase 1/2). */
-export interface RenderingExtensionSlot {
-  shaderMode: "studio" | "toon";
-  outlineWidth: number;
+export interface VrmExportMeta {
+  title: string;
+  author: string;
+  version: string;
+  licenseName: "CC0" | "CC-BY" | "Personal" | "Other";
+  normalizeToRestPose: boolean;
 }
+
+export const DEFAULT_VRM_META: VrmExportMeta = {
+  title: "Untitled Character",
+  author: "Inked Figure Studio",
+  version: "1.0",
+  licenseName: "CC-BY",
+  normalizeToRestPose: true,
+};
 
 export interface CharacterProjectState {
   version: 1;
+  projectName: string;
   modelSource: ModelSourceDescriptor;
   bodySliders: BodySliderState;
   faceMorphs: FaceMorphState;
@@ -191,10 +207,13 @@ export interface CharacterProjectState {
   cameraPreset: CameraPresetId;
   /** Phase 2 VRoid-style 3D Hair state. */
   hair: HairProjectState;
-  /** Phase 3 extensibility hooks (populated in Phase 3). */
-  outfits: ReadonlyArray<Record<string, unknown>>;
-  accessories: ReadonlyArray<Record<string, unknown>>;
-  rendering: RenderingExtensionSlot;
+  /** Phase 3 Outfits, Mesh Culling, Accessories, Rendering & Animation state. */
+  outfits: OutfitProjectState;
+  accessories: AccessoryItemState[];
+  meshCulling: MeshCullingState;
+  rendering: RenderingSettings;
+  animation: AnimationPreviewState;
+  vrmMeta: VrmExportMeta;
 }
 
 export interface SkinPresetSwatch {
@@ -526,6 +545,7 @@ export function createDefaultProjectState(
 ): CharacterProjectState {
   return {
     version: 1,
+    projectName: `${modelSource.name} Character`,
     modelSource,
     bodySliders: createDefaultBodySliders(),
     faceMorphs: createDefaultFaceMorphs(),
@@ -536,9 +556,12 @@ export function createDefaultProjectState(
     activeExpression: "neutral",
     cameraPreset: "full-body",
     hair: createDefaultHairState(),
-    outfits: [],
+    outfits: createDefaultOutfitState(),
     accessories: [],
-    rendering: { shaderMode: "studio", outlineWidth: 0 },
+    meshCulling: createDefaultMeshCullingState(),
+    rendering: { ...DEFAULT_RENDERING_SETTINGS },
+    animation: createDefaultAnimationState(),
+    vrmMeta: { ...DEFAULT_VRM_META, title: `${modelSource.name} Character` },
   };
 }
 

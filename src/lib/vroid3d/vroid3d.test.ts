@@ -10,7 +10,11 @@ import {
   type DecalCategory,
   type ExpressionPresetId,
 } from "./projectState";
-import { computeDecalPlacements, presetsForCategory } from "./faceDecalCompositor";
+import {
+  computeDecalPlacements,
+  applyFacialAnimOverridesToDecals,
+  presetsForCategory,
+} from "./faceDecalCompositor";
 import {
   applyBodySliders,
   applyFaceMorphs,
@@ -55,6 +59,40 @@ import {
   parseHairPresetJson,
   renameSavedHairPreset,
 } from "./hairPresets";
+import {
+  applyMeshCulling,
+  computeEffectiveHiddenRegions,
+  createDefaultMeshCullingState,
+  createMeshCullingController,
+  disposeMeshCullingController,
+} from "./meshCulling";
+import {
+  applyOutfitStarterSet,
+  BUILTIN_OUTFIT_SETS,
+  createEquippedOutfitItem,
+  getAutoHiddenRegionsForOutfits,
+} from "./outfitSystem";
+import {
+  buildAccessoryGroupObjects,
+  createAccessoryFromCatalog,
+  syncAccessoriesToBones,
+} from "./accessorySystem";
+import {
+  createCelGradientTexture,
+  DEFAULT_RENDERING_SETTINGS,
+  ToonShaderController,
+} from "./toonShader";
+import {
+  createDefaultAnimationState,
+  evaluateFacialMotion,
+  evaluatePoseAndAnimation,
+} from "./animationPreview";
+import {
+  cloneCharacterProjectState,
+  parseCharacterProjectJson,
+  serializeCharacterProjectJson,
+} from "./projectIo";
+import { inspectGlbBinaryHeader, injectVrmExtensionIntoGlb } from "./exporter";
 
 /** Builds a synthetic Mixamo-rigged humanoid SkinnedMesh for deterministic unit testing. */
 function buildSyntheticMixamoCharacter(fragmentedFaceUvs = false) {
@@ -207,9 +245,10 @@ describe("VRoid3D Phase 1 — projectState", () => {
     // Phase 2 default Shonen Spiky hair initialized + Phase 3 empty extensible slots preserved
     expect(state.hair.activePresetId).toBe("preset-shonen-spiky");
     expect(state.hair.guides).toHaveLength(4);
-    expect(state.outfits).toEqual([]);
+    expect(state.outfits.items).toEqual([]);
     expect(state.accessories).toEqual([]);
     expect(state.rendering.shaderMode).toBe("studio");
+    expect(state.animation.posePreset).toBe("a-pose");
   });
 
   it("updates eyes, eyebrows, mouth, and highlights cleanly across all 5 expression presets", () => {
@@ -697,5 +736,227 @@ describe("VRoid3D Phase 2 — hairPresets", () => {
 
     list = deleteSavedHairPreset(list, "preset-user-1");
     expect(list).toHaveLength(0);
+  });
+});
+
+describe("VRoid3D Phase 3 — meshCulling & outfitSystem", () => {
+  it("protects head triangles while non-destructively masking covered body regions and restoring cleanly", () => {
+    const { root, mesh } = buildSyntheticMixamoCharacter();
+    const ctrl = createMeshCullingController(mesh, root);
+    const total = ctrl.triangleCount;
+    expect(total).toBeGreaterThan(20);
+    expect(ctrl.regionCounts.pelvis).toBeGreaterThan(0);
+
+    const cullingState = createDefaultMeshCullingState();
+    cullingState.manualHiddenRegions.pelvis = true;
+    const effective = computeEffectiveHiddenRegions(cullingState, []);
+    const maskedStats = applyMeshCulling(ctrl, effective, true);
+    expect(maskedStats.hiddenTriangles).toBe(ctrl.regionCounts.pelvis);
+    expect(maskedStats.visibleTriangles).toBe(total - ctrl.regionCounts.pelvis);
+    expect(ctrl.hiddenPreviewMesh.visible).toBe(true);
+
+    disposeMeshCullingController(ctrl);
+    expect(ctrl.hiddenPreviewMesh.parent).toBeNull();
+  });
+
+  it("equips anime starter sets and resolves auto-hidden anatomical regions", () => {
+    const set = BUILTIN_OUTFIT_SETS[0]!;
+    const outfitState = applyOutfitStarterSet(set);
+    expect(outfitState.activeSetId).toBe(set.id);
+    expect(outfitState.items.length).toBe(set.items.length);
+
+    const autoHidden = getAutoHiddenRegionsForOutfits(outfitState.items);
+    expect(autoHidden.has("torso")).toBe(true);
+
+    const hoodie = createEquippedOutfitItem("top-hoodie");
+    expect(hoodie).not.toBeNull();
+    expect(hoodie!.slot).toBe("top");
+  });
+});
+
+describe("VRoid3D Phase 3 — accessorySystem", () => {
+  it("mounts mirrored & socketed accessories aligned to live Head/Spine2 bone scaling", () => {
+    const { root, mesh, bones } = buildSyntheticMixamoCharacter();
+    const rigCtrl = createRigAndMorphController(root, mesh);
+    const uvRes = analyzeAndPrepareFaceUvs(mesh, root);
+    const frame = computeHeadScalpFrame(
+      {
+        modelName: "Synth",
+        format: "glb",
+        totalVertices: 0,
+        totalTriangles: 0,
+        meshCount: 1,
+        meshes: [],
+        boneCount: rigCtrl.bonesByCanonical.size,
+        mixamoMappedCount: rigCtrl.bonesByCanonical.size,
+        boneNames: Array.from(rigCtrl.bonesByCanonical.keys()),
+        boneTree: [],
+        boundingBox: {
+          width: 0.4,
+          height: 1.8,
+          depth: 0.4,
+          min: [-0.2, 0, -0.2],
+          max: [0.2, 1.8, 0.2],
+        },
+        uvBounds: { minU: 0, maxU: 1, minV: 0, maxV: 1 },
+        faceUvAnalysis: uvRes.analysis,
+      },
+      bones.head,
+      root,
+    );
+
+    const accGroup = new THREE.Group();
+    const starClip = createAccessoryFromCatalog("acc-hair-clip")!;
+    starClip.mirrorX = true;
+
+    buildAccessoryGroupObjects(accGroup, [starClip], frame, rigCtrl);
+    expect(accGroup.children.length).toBe(2);
+
+    applyBodySliders(rigCtrl, { ...createDefaultBodySliders(), headScale: 1.25 });
+    syncAccessoriesToBones(accGroup, rigCtrl, frame);
+    expect(Math.abs(accGroup.children[0]!.scale.x)).toBeCloseTo(starClip.scale * 1.25, 2);
+  });
+});
+
+describe("VRoid3D Phase 3 — toonShader & animationPreview", () => {
+  it("caches cel gradient textures, skips noToonShader subtrees, and restores studio materials", () => {
+    const grad3 = createCelGradientTexture(3);
+    expect(createCelGradientTexture(3)).toBe(grad3);
+    expect(grad3.image.width).toBe(3);
+
+    const scene = new THREE.Scene();
+    const { root, mesh } = buildSyntheticMixamoCharacter();
+    scene.add(root);
+
+    const helperGroup = new THREE.Group();
+    helperGroup.userData = { noToonShader: true };
+    const helperMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.1, 0.1),
+      new THREE.MeshBasicMaterial({ color: 0xff0000 }),
+    );
+    helperGroup.add(helperMesh);
+    scene.add(helperGroup);
+
+    const studioMat = mesh.material;
+    const ctrl = new ToonShaderController(scene);
+    ctrl.applyToScene([root, helperGroup], {
+      ...DEFAULT_RENDERING_SETTINGS,
+      shaderMode: "toon",
+      outlineEnabled: true,
+    });
+
+    expect(mesh.material).toBeInstanceOf(THREE.MeshToonMaterial);
+    expect(helperMesh.material).toBeInstanceOf(THREE.MeshBasicMaterial);
+    expect(ctrl.outlineGroup.children.length).toBe(1);
+
+    ctrl.applyToScene([root, helperGroup], {
+      ...DEFAULT_RENDERING_SETTINGS,
+      shaderMode: "studio",
+    });
+    expect(mesh.material).toBe(studioMat);
+    ctrl.dispose();
+  });
+
+  it("evaluates poses without clobbering bone scales and drives blink/viseme overrides non-destructively", () => {
+    const { root, mesh } = buildSyntheticMixamoCharacter();
+    const rigCtrl = createRigAndMorphController(root, mesh);
+    applyBodySliders(rigCtrl, { ...createDefaultBodySliders(), armThickness: 1.28 });
+
+    const anim = createDefaultAnimationState();
+    anim.posePreset = "greeting-wave";
+    evaluatePoseAndAnimation(rigCtrl, anim, 0.5, null);
+
+    const rArm = rigCtrl.bonesByCanonical.get("RightArm")!;
+    expect(Math.abs(rArm.bone.quaternion.angleTo(rArm.restQuaternion))).toBeGreaterThan(0.2);
+
+    const decals = createDefaultDecals();
+    expect(evaluateFacialMotion(true, 3.7)).toBe("closed");
+    const overridden = applyFacialAnimOverridesToDecals(decals, "closed", "A");
+    expect(overridden.find((d) => d.category === "eyes")!.presetId).toBe("eye-blink-closed");
+    expect(overridden.find((d) => d.category === "mouth")!.presetId).toBe("viseme-a");
+    expect(decals.find((d) => d.category === "mouth")!.presetId).not.toBe("viseme-a");
+  });
+});
+
+describe("VRoid3D Phase 3 — projectIo & exporter", () => {
+  it("serializes, clones, and parses full Phase 3 projects including legacy JSON migration", () => {
+    const state = createDefaultProjectState({
+      key: "builtin:shonen-base",
+      name: "Shonen Hero Base",
+      url: "/models/shonen_base.fbx",
+      ext: "fbx",
+      isCustom: false,
+    });
+    state.projectName = "Test Ninja";
+    state.outfits = applyOutfitStarterSet(BUILTIN_OUTFIT_SETS[1]!);
+    state.rendering.shaderMode = "toon";
+
+    const cloned = cloneCharacterProjectState(state);
+    cloned.outfits.items[0]!.primaryColor = "#000000";
+    expect(state.outfits.items[0]!.primaryColor).not.toBe("#000000");
+
+    const json = serializeCharacterProjectJson(state);
+    const parsed = parseCharacterProjectJson(json, state.modelSource);
+    expect(parsed.projectName).toBe("Test Ninja");
+    expect(parsed.outfits.items.length).toBe(state.outfits.items.length);
+    expect(parsed.rendering.shaderMode).toBe("toon");
+
+    // Legacy Phase 1/2 partial JSON without outfits/meshCulling/animation still migrates cleanly
+    const legacy = JSON.stringify({
+      version: 1,
+      skinColor: { r: 240, g: 200, b: 180, saturation: 1, brightness: 1 },
+    });
+    const migrated = parseCharacterProjectJson(legacy, state.modelSource);
+    expect(migrated.skinColor.r).toBe(240);
+    expect(migrated.outfits.items).toEqual([]);
+  });
+
+  it("injects compliant 4-byte aligned VRM metadata & humanoid bones into a GLB v2 buffer", () => {
+    const gltfObj = {
+      asset: { version: "2.0" },
+      nodes: [
+        { name: "mixamorigHips" },
+        { name: "mixamorigSpine" },
+        { name: "mixamorigHead" },
+        { name: "mixamorigLeftHand" },
+      ],
+      meshes: [{ name: "AvatarMesh" }],
+      materials: [{ name: "SkinMat" }],
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(gltfObj));
+    const paddedJsonLen = Math.ceil(jsonBytes.byteLength / 4) * 4;
+    const binPayload = new Uint8Array([1, 2, 3, 4]);
+    const totalLen = 20 + paddedJsonLen + 8 + binPayload.byteLength;
+    const glb = new ArrayBuffer(totalLen);
+    const view = new DataView(glb);
+    const out = new Uint8Array(glb);
+
+    view.setUint32(0, 0x46546c67, true);
+    view.setUint32(4, 2, true);
+    view.setUint32(8, totalLen, true);
+    view.setUint32(12, paddedJsonLen, true);
+    view.setUint32(16, 0x4e4f534a, true);
+    out.set(jsonBytes, 20);
+    for (let i = jsonBytes.byteLength; i < paddedJsonLen; i++) out[20 + i] = 0x20;
+    view.setUint32(20 + paddedJsonLen, binPayload.byteLength, true);
+    view.setUint32(20 + paddedJsonLen + 4, 0x004e4942, true);
+    out.set(binPayload, 28 + paddedJsonLen);
+
+    const { buffer, mappedVrmBones } = injectVrmExtensionIntoGlb(glb, {
+      title: "Kenji VRM",
+      author: "Studio",
+      version: "1.0",
+      licenseName: "CC-BY",
+      normalizeToRestPose: true,
+    });
+    expect(mappedVrmBones).toBe(4);
+    expect(buffer.byteLength % 4).toBe(0);
+
+    const inspected = inspectGlbBinaryHeader(buffer);
+    expect(inspected.magic).toBe(0x46546c67);
+    expect(inspected.version).toBe(2);
+    expect(inspected.hasVrmExtension).toBe(true);
+    expect(inspected.vrmTitle).toBe("Kenji VRM");
+    expect(inspected.vrmBoneCount).toBe(4);
   });
 });

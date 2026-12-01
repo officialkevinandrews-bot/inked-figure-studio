@@ -1915,6 +1915,28 @@ export function Studio() {
         elementCount={currentPageLayout.elements.length}
         onGoTab={goTab}
         onSwitchTo2D={() => setCreateSubMode("2d")}
+        onSendToPoseStage={async ({ name, blob, thumbnailDataUrl }) => {
+          const fileId = `file:vroid3d-export-${Date.now()}`;
+          await putFile(fileId, blob, `${name}.glb`, "base-model");
+          const modelEntry: CustomBaseModel = {
+            id: fileId,
+            key: fileId,
+            name,
+            ext: "glb",
+            addedAt: Date.now(),
+          };
+          commitBaseModels((cur) => upsertBaseModel(cur, modelEntry));
+          const created = {
+            ...newCharacter(name),
+            model: fileId,
+            modelName: name,
+            face: { ...DEFAULT_FACE, visible: false },
+            thumbnail: thumbnailDataUrl,
+          };
+          commitChars((cur) => upsertCharacter(cur, created));
+          goTab("pose");
+          await showCharacter(created);
+        }}
       />
     </Suspense>
   );

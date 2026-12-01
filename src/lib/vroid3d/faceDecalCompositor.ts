@@ -184,6 +184,53 @@ function drawBuiltinDecalVector(
       return;
     }
 
+    if (decal.presetId === "eye-blink-closed") {
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = unit * 0.13;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.5, h * 0.06);
+      ctx.quadraticCurveTo(0, h * 0.34, w * 0.52, h * 0.02);
+      ctx.stroke();
+
+      // Subtle outer lash flick
+      ctx.lineWidth = unit * 0.055;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.38, h * 0.09);
+      ctx.lineTo(w * 0.58, -h * 0.02);
+      ctx.stroke();
+      return;
+    }
+
+    if (decal.presetId === "eye-blink-half") {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.5, 0);
+      ctx.quadraticCurveTo(0, -h * 0.08, w * 0.52, -h * 0.04);
+      ctx.bezierCurveTo(w * 0.38, h * 0.44, -w * 0.32, h * 0.44, -w * 0.5, 0);
+      ctx.closePath();
+      ctx.fillStyle = "#f4f7fc";
+      ctx.fill();
+      ctx.clip();
+
+      ctx.fillStyle = primary;
+      ctx.beginPath();
+      ctx.ellipse(0, h * 0.12, unit * 0.28, unit * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = adjustHexLuminance(primary, 0.16);
+      ctx.beginPath();
+      ctx.ellipse(0, h * 0.12, unit * 0.14, unit * 0.16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = unit * 0.12;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.52, -h * 0.01);
+      ctx.quadraticCurveTo(0, -h * 0.1, w * 0.54, -h * 0.05);
+      ctx.stroke();
+      return;
+    }
+
     // 1. Crisp Sclera Silhouette (inner corner on -X, outer corner on +X)
     ctx.save();
     ctx.beginPath();
@@ -497,13 +544,91 @@ function drawBuiltinDecalVector(
       return;
     }
 
-    if (decal.presetId === "mouth-surprised-o") {
-      ctx.fillStyle = adjustHexLuminance(primary, 0.58);
+    if (
+      decal.presetId === "mouth-surprised-o" ||
+      decal.presetId === "viseme-u" ||
+      decal.presetId === "viseme-o"
+    ) {
+      const rx =
+        decal.presetId === "viseme-u"
+          ? unit * 0.16
+          : decal.presetId === "viseme-o"
+            ? unit * 0.25
+            : unit * 0.24;
+      const ry =
+        decal.presetId === "viseme-u"
+          ? unit * 0.18
+          : decal.presetId === "viseme-o"
+            ? unit * 0.34
+            : unit * 0.3;
+      ctx.fillStyle = adjustHexLuminance(primary, 0.52);
       ctx.strokeStyle = ink;
       ctx.lineWidth = unit * 0.055;
       ctx.beginPath();
-      ctx.ellipse(0, unit * 0.06, unit * 0.24, unit * 0.3, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, unit * 0.06, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+      return;
+    }
+
+    if (decal.presetId === "viseme-a" || decal.presetId === "viseme-e") {
+      const isA = decal.presetId === "viseme-a";
+      const rx = isA ? w * 0.44 : w * 0.5;
+      const topY = -unit * 0.12;
+      const botY = isA ? unit * 0.52 : unit * 0.32;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(-rx, topY);
+      ctx.quadraticCurveTo(0, -unit * 0.04, rx, topY);
+      ctx.bezierCurveTo(rx * 0.85, botY, -rx * 0.85, botY, -rx, topY);
+      ctx.closePath();
+      ctx.fillStyle = adjustHexLuminance(primary, 0.52);
+      ctx.fill();
+      ctx.clip();
+
+      ctx.fillStyle = "#fbfbfb";
+      ctx.fillRect(-rx, topY - unit * 0.04, rx * 2, unit * 0.16);
+      ctx.fillStyle = mixHex(primary, "#ff9bb0", 0.5);
+      ctx.beginPath();
+      ctx.ellipse(0, botY * 0.65, rx * 0.64, unit * 0.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = unit * 0.055;
+      ctx.beginPath();
+      ctx.moveTo(-rx, topY);
+      ctx.quadraticCurveTo(0, -unit * 0.04, rx, topY);
+      ctx.bezierCurveTo(rx * 0.85, botY, -rx * 0.85, botY, -rx, topY);
+      ctx.stroke();
+      return;
+    }
+
+    if (decal.presetId === "viseme-i") {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.5, unit * 0.04);
+      ctx.quadraticCurveTo(0, -unit * 0.1, w * 0.5, unit * 0.04);
+      ctx.quadraticCurveTo(0, unit * 0.22, -w * 0.5, unit * 0.04);
+      ctx.closePath();
+      ctx.fillStyle = "#fbfbfb";
+      ctx.fill();
+      ctx.clip();
+
+      ctx.strokeStyle = "rgba(40, 32, 38, 0.35)";
+      ctx.lineWidth = unit * 0.025;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.48, unit * 0.05);
+      ctx.lineTo(w * 0.48, unit * 0.05);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = unit * 0.055;
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.5, unit * 0.04);
+      ctx.quadraticCurveTo(0, -unit * 0.1, w * 0.5, unit * 0.04);
+      ctx.quadraticCurveTo(0, unit * 0.22, -w * 0.5, unit * 0.04);
       ctx.stroke();
       return;
     }
@@ -935,4 +1060,38 @@ export class FaceDecalCompositor {
     this.texture.dispose();
     this.imageCache.clear();
   }
+}
+
+/**
+ * Applies transient auto-blink and viseme mouth overrides without mutating the user's saved decals.
+ */
+export function applyFacialAnimOverridesToDecals(
+  decals: ReadonlyArray<FaceDecalItem>,
+  blinkPhase: "open" | "half" | "closed",
+  viseme: "neutral" | "A" | "I" | "U" | "E" | "O",
+): FaceDecalItem[] {
+  if (blinkPhase === "open" && viseme === "neutral") {
+    return decals as FaceDecalItem[];
+  }
+  return decals.map((d) => {
+    if (d.category === "eyes" && blinkPhase !== "open") {
+      return {
+        ...d,
+        presetId: blinkPhase === "closed" ? "eye-blink-closed" : "eye-blink-half",
+      };
+    }
+    if (d.category === "highlights" && blinkPhase === "closed") {
+      return {
+        ...d,
+        visible: false,
+      };
+    }
+    if (d.category === "mouth" && viseme !== "neutral") {
+      return {
+        ...d,
+        presetId: `viseme-${viseme.toLowerCase()}`,
+      };
+    }
+    return d;
+  });
 }
