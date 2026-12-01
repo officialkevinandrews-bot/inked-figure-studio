@@ -148,6 +148,11 @@ const Character2DStudio = lazy(() =>
     default: m.Character2DStudio,
   })),
 );
+const Character3DStudio = lazy(() =>
+  import("@/components/vroid3d/ui").then((m) => ({
+    default: m.Character3DStudio,
+  })),
+);
 const Scene2DStudio = lazy(() =>
   import("@/components/scene2d/Scene2DStudio").then((m) => ({
     default: m.Scene2DStudio,
@@ -376,13 +381,10 @@ export function Studio() {
   const [hasMounted3d, setHasMounted3d] = useState(false);
   const preservePoseOnInitRef = useRef(false);
   useEffect(() => {
-    if (
-      (activeTab === "pose" && poseSubMode === "3d") ||
-      (activeTab === "create" && createSubMode === "3d")
-    ) {
+    if (activeTab === "pose" && poseSubMode === "3d") {
       setHasMounted3d(true);
     }
-  }, [activeTab, createSubMode, poseSubMode]);
+  }, [activeTab, poseSubMode]);
   const [chapterHist, setChapterHist] = useState<HistoryState<{ pages: PageLayout[]; activePageIndex: number }>>(() =>
     createHistory({ pages: createDefaultPages(), activePageIndex: 0 }),
   );
@@ -1823,7 +1825,6 @@ export function Studio() {
         onGoTab={goTab}
         onSwitchTo3DLegacy={() => {
           setCreateSubMode("3d");
-          if (activeChar) void showCharacter(activeChar);
         }}
         onStampToPanel={async (panelId, dataUrl, source2d) => {
           const targetPanel =
@@ -1898,6 +1899,22 @@ export function Studio() {
           setEditing2DTarget(null);
           setActiveTab("panels");
         }}
+      />
+    </Suspense>
+  );
+
+  const character3dView = activeTab === "create" && createSubMode === "3d" && (
+    <Suspense
+      fallback={
+        <div className="flex h-dvh items-center justify-center bg-[#0d111a] text-sm font-semibold text-slate-200">
+          Loading 3D Character Studio…
+        </div>
+      }
+    >
+      <Character3DStudio
+        elementCount={currentPageLayout.elements.length}
+        onGoTab={goTab}
+        onSwitchTo2D={() => setCreateSubMode("2d")}
       />
     </Suspense>
   );
@@ -2098,9 +2115,10 @@ export function Studio() {
     <>
     {panelsView}
     {character2dView}
+    {character3dView}
     {scene2dView}
     {pose2dView}
-    <div className={`${activeTab === "panels" || activeTab === "scenes" || (activeTab === "create" && createSubMode === "2d") || (activeTab === "pose" && poseSubMode === "2d") ? "hidden" : "flex"} h-dvh flex-col bg-background text-foreground select-none overflow-hidden`}>
+    <div className={`${activeTab === "panels" || activeTab === "scenes" || activeTab === "create" || (activeTab === "pose" && poseSubMode === "2d") ? "hidden" : "flex"} h-dvh flex-col bg-background text-foreground select-none overflow-hidden`}>
       {/* Top Bar */}
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b-2 border-foreground px-2.5 sm:px-4 py-1.5 sm:py-2 bg-card safe-pt shrink-0">
         <h1 className="font-display text-base sm:text-xl tracking-wide shrink-0">

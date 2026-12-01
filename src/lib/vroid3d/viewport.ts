@@ -1,0 +1,309 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import type { CameraPresetId } from "./projectState";
+
+interface CameraGoal {
+  position: THREE.Vector3;
+  target: THREE.Vector3;
+}
+
+/**
+ * Interactive Three.js VRoid-Style Studio Viewport Controller.
+ *
+ * Maintains structured scene groups (`characterRoot`, `hairGroup`, `outfitGroup`,
+ * `accessoryGroup`) so Phase 2 (3D hair guides/splines) and Phase 3 (modular outfits,
+ * accessories, toon shader, animation player, export) attach cleanly with zero refactoring.
+ */
+export class VroidViewportController {
+  public readonly container: HTMLElement;
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly controls: OrbitControls;
+
+  /** Structured character hierarchy for Phase 1 + Phase 2 & 3 plug-in points. */
+  public readonly characterRoot: THREE.Group;
+  public readonly hairGroup: THREE.Group;
+  public readonly outfitGroup: THREE.Group;
+  public readonly accessoryGroup: THREE.Group;
+
+  private activeModelRoot: THREE.Object3D | null = null;
+  private skeletonHelper: THREE.SkeletonHelper | null = null;
+  private showSkeleton = false;
+  private wireframeEnabled = false;
+  private cameraGoal: CameraGoal | null = null;
+  private rafId = 0;
+  private resizeObserver: ResizeObserver;
+  private disposed = false;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x111520);
+    this.scene.fog = new THREE.Fog(0x111520, 9, 22);
+
+    this.camera = new THREE.PerspectiveCamera(34, width / height, 0.05, 50);
+    this.camera.position.set(0, 1.08, 3.05);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      preserveDrawingBuffer: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(width, height, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
+    this.renderer.domElement.style.display = "block";
+    container.appendChild(this.renderer.domElement);
+
+    // OrbitControls with smooth studio damping
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 0.28;
+    this.controls.maxDistance = 8.0;
+    this.controls.maxPolarAngle = Math.PI * 0.53;
+    this.controls.target.set(0, 0.96, 0);
+    this.controls.addEventListener("start", () => {
+      // Cancel preset lerp immediately when the user orbits manually
+      this.cameraGoal = null;
+    });
+    this.controls.update();
+
+    // Three-point + hemisphere studio lighting
+    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x283044, 0.95);
+    this.scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfff7ee, 1.85);
+    keyLight.position.set(2.2, 3.4, 3.2);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 12;
+    keyLight.shadow.camera.left = -2;
+    keyLight.shadow.camera.right = 2;
+    keyLight.shadow.camera.top = 2.6;
+    keyLight.shadow.camera.bottom = -0.6;
+    keyLight.shadow.bias = -0.0004;
+    this.scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.8);
+    fillLight.position.set(-2.6, 1.9, 2.5);
+    this.scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 1.05);
+    rimLight.position.set(-1.6, 2.8, -2.8);
+    this.scene.add(rimLight);
+
+    // Subtle studio stage floor + ground grid
+    const floorGeo = new THREE.CircleGeometry(3.8, 64);
+    const floorMat = new THREE.ShadowMaterial({ opacity: 0.32 });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0;
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    const grid = new THREE.GridHelper(8, 32, 0x3b82f6, 0x1f2738);
+    grid.position.y = 0.001;
+    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    gridMats.forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.55;
+    });
+    this.scene.add(grid);
+
+    // Structured character groups
+    this.characterRoot = new THREE.Group();
+    this.characterRoot.name = "characterRoot";
+
+    this.hairGroup = new THREE.Group();
+    this.hairGroup.name = "hairGroup";
+    this.outfitGroup = new THREE.Group();
+    this.outfitGroup.name = "outfitGroup";
+    this.accessoryGroup = new THREE.Group();
+    this.accessoryGroup.name = "accessoryGroup";
+
+    this.characterRoot.add(this.hairGroup, this.outfitGroup, this.accessoryGroup);
+    this.scene.add(this.characterRoot);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.animate();
+  }
+
+  public getMaxAnisotropy(): number {
+    return this.renderer.capabilities.getMaxAnisotropy();
+  }
+
+  public setCharacterModel(modelRoot: THREE.Object3D | null): void {
+    if (this.skeletonHelper) {
+      this.scene.remove(this.skeletonHelper);
+      this.skeletonHelper.dispose();
+      this.skeletonHelper = null;
+    }
+
+    if (this.activeModelRoot) {
+      this.characterRoot.remove(this.activeModelRoot);
+      this.activeModelRoot = null;
+    }
+
+    if (!modelRoot) return;
+    this.activeModelRoot = modelRoot;
+    this.characterRoot.add(modelRoot);
+
+    // Re-apply current wireframe / skeleton overlays to the newly loaded model
+    this.setWireframe(this.wireframeEnabled);
+    if (this.showSkeleton) {
+      this.rebuildSkeletonHelper();
+    }
+  }
+
+  private rebuildSkeletonHelper(): void {
+    if (this.skeletonHelper) {
+      this.scene.remove(this.skeletonHelper);
+      this.skeletonHelper.dispose();
+      this.skeletonHelper = null;
+    }
+    if (!this.showSkeleton || !this.activeModelRoot) return;
+    let hasBone = false;
+    this.activeModelRoot.traverse((o) => {
+      if ((o as THREE.Bone).isBone) hasBone = true;
+    });
+    if (!hasBone) return;
+    const helper = new THREE.SkeletonHelper(this.activeModelRoot);
+    const mat = helper.material as THREE.LineBasicMaterial;
+    mat.depthTest = false;
+    mat.transparent = true;
+    mat.opacity = 0.85;
+    helper.renderOrder = 10;
+    this.skeletonHelper = helper;
+    this.scene.add(helper);
+  }
+
+  public setShowSkeleton(enabled: boolean): void {
+    this.showSkeleton = enabled;
+    this.rebuildSkeletonHelper();
+  }
+
+  public setWireframe(enabled: boolean): void {
+    this.wireframeEnabled = enabled;
+    if (!this.activeModelRoot) return;
+    this.activeModelRoot.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.material) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if ("wireframe" in mat) {
+          (mat as THREE.MeshStandardMaterial).wireframe = enabled;
+        }
+      }
+    });
+  }
+
+  /** Smoothly eases (or immediately snaps) the camera to the Full Body or Head/Face preset. */
+  public setCameraPreset(preset: CameraPresetId, instant = false): void {
+    const targetPos = new THREE.Vector3(0, 0.96, 0);
+    const camPos = new THREE.Vector3(0, 1.08, 3.05);
+
+    if (this.activeModelRoot) {
+      this.activeModelRoot.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(this.activeModelRoot);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const h = Math.max(0.5, size.y);
+
+      if (preset === "full-body") {
+        targetPos.set(center.x, box.min.y + h * 0.5, center.z);
+        camPos.set(center.x, box.min.y + h * 0.53, center.z + h * 2.08);
+      } else {
+        // Locate Head bone dynamically so Head/Face framing stays dead-center even after Height/Leg sliders move!
+        let headBone: THREE.Bone | null = null;
+        this.activeModelRoot.traverse((o) => {
+          if ((o as THREE.Bone).isBone && !headBone && /head$/i.test(o.name)) {
+            headBone = o as THREE.Bone;
+          }
+        });
+        if (headBone) {
+          const hp = (headBone as THREE.Bone).getWorldPosition(new THREE.Vector3());
+          const headCenterY = hp.y + Math.min(0.11, h * 0.055);
+          targetPos.set(hp.x, headCenterY, hp.z + 0.03);
+          camPos.set(hp.x, headCenterY + 0.015, hp.z + Math.max(0.46, h * 0.31));
+        } else {
+          const headY = box.max.y - h * 0.09;
+          targetPos.set(center.x, headY, center.z + 0.02);
+          camPos.set(center.x, headY + 0.015, center.z + Math.max(0.48, h * 0.32));
+        }
+      }
+    }
+
+    if (instant) {
+      this.cameraGoal = null;
+      this.camera.position.copy(camPos);
+      this.controls.target.copy(targetPos);
+      this.controls.update();
+    } else {
+      this.cameraGoal = { position: camPos, target: targetPos };
+    }
+  }
+
+  public renderOnce(): void {
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  }
+
+  private animate = (): void => {
+    if (this.disposed) return;
+    this.rafId = window.requestAnimationFrame(this.animate);
+
+    if (this.cameraGoal) {
+      this.camera.position.lerp(this.cameraGoal.position, 0.14);
+      this.controls.target.lerp(this.cameraGoal.target, 0.14);
+      if (
+        this.camera.position.distanceToSquared(this.cameraGoal.position) < 1e-5 &&
+        this.controls.target.distanceToSquared(this.cameraGoal.target) < 1e-5
+      ) {
+        this.camera.position.copy(this.cameraGoal.position);
+        this.controls.target.copy(this.cameraGoal.target);
+        this.cameraGoal = null;
+      }
+    }
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    window.cancelAnimationFrame(this.rafId);
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+    if (this.skeletonHelper) {
+      this.skeletonHelper.dispose();
+    }
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

@@ -739,10 +739,10 @@ export function Character2DStudio({
             type="button"
             onClick={onSwitchTo3DLegacy}
             data-testid="switch-to-3d-legacy-btn"
-            title="Open original 3D character creator"
+            title="Open VRoid-style 3D Character Studio"
             className="rounded-xs px-2 py-0.5 text-muted-foreground hover:text-foreground"
           >
-            3D Legacy
+            3D Studio
           </button>
         </div>
 
