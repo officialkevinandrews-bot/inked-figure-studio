@@ -99,8 +99,70 @@ export function computeHeadScalpFrame(
 ): HeadScalpFrame {
   root.updateMatrixWorld(true);
 
-  const [minX, minY, minZ] = diagnostics.faceUvAnalysis.headBboxMin;
-  const [maxX, maxY, maxZ] = diagnostics.faceUvAnalysis.headBboxMax;
+  let [minX, minY, minZ] = diagnostics.faceUvAnalysis.headBboxMin;
+  let [maxX, maxY, maxZ] = diagnostics.faceUvAnalysis.headBboxMax;
+
+  const restHeadWorldPos = new THREE.Vector3();
+  const restHeadWorldQuat = new THREE.Quaternion();
+  const restHeadWorldScale = new THREE.Vector3(1, 1, 1);
+
+  if (headBone) {
+    headBone.updateWorldMatrix(true, false);
+    headBone.getWorldPosition(restHeadWorldPos);
+    headBone.getWorldQuaternion(restHeadWorldQuat);
+    headBone.getWorldScale(restHeadWorldScale);
+  } else {
+    restHeadWorldPos.set((minX + maxX) * 0.5, minY, (minZ + maxZ) * 0.5);
+  }
+
+  // On multi-mesh VRMs where primaryMesh is "Body" excluding "Face", headBbox may fall below headBone!
+  // Scan all child meshes for vertices at/above restHeadWorldPos.y - 0.04 to compute the true skull frame.
+  if (headBone && maxY < restHeadWorldPos.y + 0.06) {
+    let fMinX = Infinity;
+    let fMaxX = -Infinity;
+    let fMinY = Infinity;
+    let fMaxY = -Infinity;
+    let fMinZ = Infinity;
+    let fMaxZ = -Infinity;
+    let found = 0;
+    const vTmp = new THREE.Vector3();
+    root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || !m.geometry?.attributes?.position) return;
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m.matrixWorld);
+        if (
+          vTmp.y >= restHeadWorldPos.y - 0.04 &&
+          Math.abs(vTmp.x - restHeadWorldPos.x) < 0.16 &&
+          Math.abs(vTmp.z - restHeadWorldPos.z) < 0.18
+        ) {
+          if (vTmp.x < fMinX) fMinX = vTmp.x;
+          if (vTmp.x > fMaxX) fMaxX = vTmp.x;
+          if (vTmp.y < fMinY) fMinY = vTmp.y;
+          if (vTmp.y > fMaxY) fMaxY = vTmp.y;
+          if (vTmp.z < fMinZ) fMinZ = vTmp.z;
+          if (vTmp.z > fMaxZ) fMaxZ = vTmp.z;
+          found++;
+        }
+      }
+    });
+    if (found >= 20 && fMaxX > fMinX + 0.05 && fMaxY > fMinY + 0.05) {
+      minX = fMinX;
+      maxX = fMaxX;
+      minY = fMinY;
+      maxY = fMaxY;
+      minZ = fMinZ;
+      maxZ = fMaxZ;
+    } else {
+      minX = restHeadWorldPos.x - 0.095;
+      maxX = restHeadWorldPos.x + 0.095;
+      minY = restHeadWorldPos.y - 0.02;
+      maxY = restHeadWorldPos.y + 0.21;
+      minZ = restHeadWorldPos.z - 0.1;
+      maxZ = restHeadWorldPos.z + 0.1;
+    }
+  }
 
   const headW = Math.max(0.1, maxX - minX);
   const headH = Math.max(0.14, maxY - minY);
@@ -117,19 +179,6 @@ export function computeHeadScalpFrame(
     maxY - skullRy * 0.98,
     (minZ + maxZ) * 0.5 - headD * 0.035,
   );
-
-  const restHeadWorldPos = new THREE.Vector3();
-  const restHeadWorldQuat = new THREE.Quaternion();
-  const restHeadWorldScale = new THREE.Vector3(1, 1, 1);
-
-  if (headBone) {
-    headBone.updateWorldMatrix(true, false);
-    headBone.getWorldPosition(restHeadWorldPos);
-    headBone.getWorldQuaternion(restHeadWorldQuat);
-    headBone.getWorldScale(restHeadWorldScale);
-  } else {
-    restHeadWorldPos.copy(skullCenterWorld);
-  }
 
   // Guard tiny or zero scale components
   if (Math.abs(restHeadWorldScale.x) < 1e-5) restHeadWorldScale.x = 1;

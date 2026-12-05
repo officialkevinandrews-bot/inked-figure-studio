@@ -68,6 +68,7 @@ import {
 } from "./meshCulling";
 import {
   applyOutfitStarterSet,
+  buildOutfitGroupMeshes,
   BUILTIN_OUTFIT_SETS,
   createEquippedOutfitItem,
   getAutoHiddenRegionsForOutfits,
@@ -247,7 +248,8 @@ describe("VRoid3D Phase 1 — projectState", () => {
     expect(state.hair.guides).toHaveLength(4);
     expect(state.outfits.items).toEqual([]);
     expect(state.accessories).toEqual([]);
-    expect(state.rendering.shaderMode).toBe("studio");
+    expect(state.rendering.shaderMode).toBe("toon");
+    expect(state.rendering.stageTheme).toBe("bright-anime");
     expect(state.animation.posePreset).toBe("a-pose");
   });
 
@@ -289,6 +291,7 @@ describe("VRoid3D Phase 1 — faceDecalCompositor helpers", () => {
       ...eye,
       x: 0.18,
       y: 0.52,
+      scaleX: 1,
       rotation: 10,
       mirrorX: true,
     });
@@ -380,6 +383,8 @@ describe("VRoid3D Phase 1 — rigAndMorphs", () => {
     applyBodySliders(ctrl, {
       ...createDefaultBodySliders(),
       chestScale: 1.25,
+      waistWidth: 0.84,
+      hipWidth: 1.2,
       shoulderWidth: 1.2,
       armLength: 1.2,
       armThickness: 1.25,
@@ -411,6 +416,13 @@ describe("VRoid3D Phase 1 — rigAndMorphs", () => {
     expect(headWorldScale.x).toBeCloseTo(1.15, 2);
     expect(headWorldScale.y).toBeCloseTo(1.15, 2);
     expect(headWorldScale.z).toBeCloseTo(1.15, 2);
+
+    // Pose orientation on bones must stay intact across body proportion edits
+    const spineBone = ctrl.bonesByCanonical.get("Spine")!;
+    spineBone.bone.rotation.set(0.25, 0.1, 0);
+    applyBodySliders(ctrl, { ...createDefaultBodySliders(), waistWidth: 0.84, hipWidth: 1.2 });
+    expect(spineBone.bone.rotation.x).toBeCloseTo(0.25, 4);
+    spineBone.bone.rotation.set(0, 0, 0);
 
     // Reset restores exact bind-pose transforms
     applyBodySliders(ctrl, createDefaultBodySliders());
@@ -759,18 +771,81 @@ describe("VRoid3D Phase 3 — meshCulling & outfitSystem", () => {
     expect(ctrl.hiddenPreviewMesh.parent).toBeNull();
   });
 
-  it("equips anime starter sets and resolves auto-hidden anatomical regions", () => {
-    const set = BUILTIN_OUTFIT_SETS[0]!;
-    const outfitState = applyOutfitStarterSet(set);
-    expect(outfitState.activeSetId).toBe(set.id);
-    expect(outfitState.items.length).toBe(set.items.length);
+  it("equips anime starter sets including Manga Turnaround and builds clean non-NaN lofted outfits with [0..1] UVs", () => {
+    const mangaSet = BUILTIN_OUTFIT_SETS.find((s) => s.id === "set-manga-turnaround");
+    expect(mangaSet).toBeDefined();
+    const outfitState = applyOutfitStarterSet(mangaSet!);
+    expect(outfitState.activeSetId).toBe("set-manga-turnaround");
+    expect(outfitState.items.map((i) => i.itemId)).toEqual([
+      "top-crewneck-sweater",
+      "bottom-pants",
+      "shoes-slipon",
+    ]);
 
     const autoHidden = getAutoHiddenRegionsForOutfits(outfitState.items);
     expect(autoHidden.has("torso")).toBe(true);
+    expect(autoHidden.has("feet")).toBe(true);
 
     const hoodie = createEquippedOutfitItem("top-hoodie");
     expect(hoodie).not.toBeNull();
     expect(hoodie!.slot).toBe("top");
+
+    const blazer = createEquippedOutfitItem("outer-blazer")!;
+    const { root, mesh } = buildSyntheticMixamoCharacter(false);
+    const rigCtrl = createRigAndMorphController(root, mesh);
+    const outfitGroup = new THREE.Group();
+    buildOutfitGroupMeshes(outfitGroup, [...outfitState.items, blazer], mesh, root, rigCtrl, null);
+
+    let skinnedCount = 0;
+    outfitGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if ((m as THREE.SkinnedMesh).isSkinnedMesh) skinnedCount++;
+      const pos = m.geometry.attributes.position;
+      const uv = m.geometry.attributes.uv;
+      expect(pos.count).toBeGreaterThan(20);
+      for (let i = 0; i < pos.count; i++) {
+        expect(Number.isFinite(pos.getX(i))).toBe(true);
+        expect(Number.isFinite(pos.getY(i))).toBe(true);
+        expect(Number.isFinite(pos.getZ(i))).toBe(true);
+      }
+      if (uv) {
+        for (let i = 0; i < uv.count; i++) {
+          const u = uv.getX(i);
+          const v = uv.getY(i);
+          expect(u).toBeGreaterThanOrEqual(0);
+          expect(u).toBeLessThanOrEqual(1);
+          expect(v).toBeGreaterThanOrEqual(0);
+          expect(v).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+    expect(skinnedCount).toBeGreaterThanOrEqual(4);
+  });
+
+  it("deforms procedural hair strands live when sculptingCage volume or length changes", () => {
+    const guides = createDefaultHairGuides();
+    const backGuide = guides.find((g) => g.group === "back")!;
+    const ellipsoid: [number, number, number] = [0.9, 1.1, 1.0];
+    const baseStrands = generateProceduralStrandsForGuide(
+      backGuide,
+      DEFAULT_PROCEDURAL_HAIR_PARAMS.back,
+      ellipsoid,
+      undefined,
+      DEFAULT_SCULPTING_CAGE,
+    );
+    const scaledStrands = generateProceduralStrandsForGuide(
+      backGuide,
+      DEFAULT_PROCEDURAL_HAIR_PARAMS.back,
+      ellipsoid,
+      undefined,
+      { ...DEFAULT_SCULPTING_CAGE, length: 1.65, radialOffset: 0.25 },
+    );
+    expect(baseStrands.length).toBeGreaterThan(0);
+    expect(scaledStrands.length).toBe(baseStrands.length);
+    const baseTip = baseStrands[0]!.points[baseStrands[0]!.points.length - 1]!;
+    const scaledTip = scaledStrands[0]!.points[scaledStrands[0]!.points.length - 1]!;
+    expect(scaledTip[1]).toBeLessThan(baseTip[1] - 0.15);
   });
 });
 
@@ -868,6 +943,23 @@ describe("VRoid3D Phase 3 — toonShader & animationPreview", () => {
 
     const rArm = rigCtrl.bonesByCanonical.get("RightArm")!;
     expect(Math.abs(rArm.bone.quaternion.angleTo(rArm.restQuaternion))).toBeGreaterThan(0.2);
+
+    // Shoulder raise sliders elevate arm world position across T-Pose, A-Pose, and Wave
+    for (const preset of ["t-pose", "a-pose", "greeting-wave"] as const) {
+      anim.posePreset = preset;
+      anim.playing = false;
+      anim.jointAdjustments.leftShoulderRaiseDeg = 0;
+      evaluatePoseAndAnimation(rigCtrl, anim, 0, null);
+      root.updateMatrixWorld(true);
+      const lFore = rigCtrl.bonesByCanonical.get("LeftForeArm")!;
+      const yNeutral = lFore.bone.getWorldPosition(new THREE.Vector3()).y;
+
+      anim.jointAdjustments.leftShoulderRaiseDeg = 35;
+      evaluatePoseAndAnimation(rigCtrl, anim, 0, null);
+      root.updateMatrixWorld(true);
+      const yRaised = lFore.bone.getWorldPosition(new THREE.Vector3()).y;
+      expect(yRaised).toBeGreaterThan(yNeutral + 0.04);
+    }
 
     const decals = createDefaultDecals();
     expect(evaluateFacialMotion(true, 3.7)).toBe("closed");

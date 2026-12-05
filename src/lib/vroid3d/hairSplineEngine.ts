@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import {
+  DEFAULT_SCULPTING_CAGE,
   evaluateGuideSurfacePoint,
   projectPointOutsideScalp,
   type HairGroupId,
   type HairGuideConfig,
+  type SculptingCageConfig,
 } from "./hairGuides";
 
 export type HairCrossSection = "diamond" | "crescent" | "tube" | "flat";
@@ -359,8 +361,17 @@ export function generateProceduralStrandsForGuide(
   params: ProceduralHairParams,
   ellipsoid: [number, number, number],
   excludedIds?: ReadonlySet<string>,
+  sculptingCage?: SculptingCageConfig,
 ): HairStrandData[] {
   if (!guide.visible || params.strandCount <= 0) return [];
+  const cage = sculptingCage ?? DEFAULT_SCULPTING_CAGE;
+  const cageHeightDelta = cage.heightOffset - DEFAULT_SCULPTING_CAGE.heightOffset;
+  const cageRadialDelta = cage.radialOffset - DEFAULT_SCULPTING_CAGE.radialOffset;
+  const cageLenScale = Math.max(0.35, cage.length / Math.max(0.2, DEFAULT_SCULPTING_CAGE.length));
+  const cageFlareDelta = cage.flare - DEFAULT_SCULPTING_CAGE.flare;
+  const cageInwardDelta = cage.curveInward - DEFAULT_SCULPTING_CAGE.curveInward;
+  const applyCageToGuide = guide.group !== "ahoge";
+
   const rand = seededRandom(params.seed);
   const count = Math.max(1, Math.min(36, Math.round(params.strandCount)));
   const out: HairStrandData[] = [];
@@ -388,12 +399,14 @@ export function generateProceduralStrandsForGuide(
 
     const ptCount = 7;
     const pts: [number, number, number][] = [];
+    let rootAnchorY = 0;
     for (let k = 0; k < ptCount; k++) {
       const t = k / (ptCount - 1);
       const vEval = Math.min(1, t * lenJitter);
       // Slight crown-part clumping near root & subtle separation toward tips
       const clumpedU = uFrac + (0.5 - uFrac) * params.clumping * 0.16 * (1 - t);
       const p = evaluateGuideSurfacePoint(guide, clumpedU, vEval, ellipsoid, 1);
+      if (k === 0) rootAnchorY = p.y;
 
       const az = Math.atan2(p.x, p.z);
       const tanX = Math.cos(az);
@@ -410,6 +423,24 @@ export function generateProceduralStrandsForGuide(
       if (radDir.lengthSq() > 1e-6) {
         radDir.normalize();
         p.addScaledVector(radDir, layerRadialLift * (0.28 + 0.72 * t));
+      }
+
+      if (applyCageToGuide) {
+        p.y += cageHeightDelta * (1 - 0.35 * t);
+        if (Math.abs(cageLenScale - 1) > 1e-3 && t > 0) {
+          p.y = rootAnchorY + (p.y - rootAnchorY) * cageLenScale;
+        }
+        const horizLen = Math.hypot(p.x, p.z);
+        if (horizLen > 1e-5) {
+          const hx = p.x / horizLen;
+          const hz = p.z / horizLen;
+          const shiftR =
+            cageRadialDelta * (0.35 + 0.65 * t) +
+            cageFlareDelta * Math.pow(t, 1.45) -
+            cageInwardDelta * Math.pow(t, 2.0) * 0.72;
+          p.x += hx * shiftR;
+          p.z += hz * shiftR;
+        }
       }
 
       if (guide.group !== "ahoge") {

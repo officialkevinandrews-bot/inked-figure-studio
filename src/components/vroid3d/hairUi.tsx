@@ -833,6 +833,46 @@ export function HairRightSidebar({
         {/* ==================== TAB 1: SHAPE, STRAND, BRUSH & GUIDE SLIDERS ==================== */}
         {rightTab === "shape" && (
           <>
+            {/* Always-visible Active Group Badge & Global Volume / Length Scale */}
+            <section className="rounded-lg border border-slate-800 bg-[#0e1320] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ backgroundColor: HAIR_GROUP_COLORS[activeGroup] }}
+                  />
+                  Editing Group: {HAIR_GROUP_LABELS[activeGroup]}
+                </span>
+                <button
+                  type="button"
+                  onClick={onResetSculptingCage}
+                  className="text-[10px] text-slate-400 hover:text-cyan-300"
+                >
+                  Reset Volume
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <HairSlider
+                  label="Global Volume"
+                  value={hair.sculptingCage.radialOffset}
+                  min={0.04}
+                  max={0.42}
+                  step={0.01}
+                  accentClass="accent-cyan-400"
+                  onChange={(v) => updateCage({ radialOffset: v })}
+                />
+                <HairSlider
+                  label="Global Length"
+                  value={hair.sculptingCage.length}
+                  min={0.4}
+                  max={2.0}
+                  step={0.02}
+                  accentClass="accent-cyan-400"
+                  onChange={(v) => updateCage({ length: v })}
+                />
+              </div>
+            </section>
+
             {/* Context Card A: Selected Editable Strand Inspector */}
             {selectedStrand && (
               <section

@@ -222,13 +222,14 @@ type WorkspaceSectionMode = "body" | "face" | "hair" | "outfits" | "look" | "exp
 type LeftTab = "decals" | "layers" | "inspector";
 
 const DEFAULT_SHONEN_MODEL: ModelSourceDescriptor = (() => {
-  const shonen = BUILTIN_MODELS.find((m) => m.key === "builtin:shonen-base") ?? BUILTIN_MODELS[0]!;
+  const animeMale =
+    BUILTIN_MODELS.find((m) => m.key === "builtin:anime-male-base") ?? BUILTIN_MODELS[0]!;
   return {
-    key: shonen.key,
-    name: shonen.name,
-    url: shonen.url,
-    fallbackUrl: shonen.fallbackUrl,
-    ext: shonen.ext,
+    key: animeMale.key,
+    name: animeMale.name,
+    url: animeMale.url,
+    fallbackUrl: animeMale.fallbackUrl,
+    ext: animeMale.ext,
     isCustom: false,
   };
 })();
@@ -251,6 +252,8 @@ const BODY_SLIDER_META: {
   { key: "height", label: "Height / Overall Scale", min: 0.75, max: 1.25, step: 0.01 },
   { key: "shoulderWidth", label: "Shoulder Width", min: 0.75, max: 1.3, step: 0.01 },
   { key: "chestScale", label: "Chest / Torso Scale", min: 0.75, max: 1.3, step: 0.01 },
+  { key: "waistWidth", label: "Waist Width", min: 0.72, max: 1.32, step: 0.01 },
+  { key: "hipWidth", label: "Hip Width", min: 0.75, max: 1.35, step: 0.01 },
   { key: "armLength", label: "Arm Length", min: 0.8, max: 1.25, step: 0.01 },
   { key: "armThickness", label: "Arm Thickness", min: 0.7, max: 1.35, step: 0.01 },
   { key: "legLength", label: "Leg Length", min: 0.8, max: 1.25, step: 0.01 },
@@ -385,6 +388,14 @@ export function Character3DStudio({
   const [selectedAccessoryId, setSelectedAccessoryId] = useState<string | null>(null);
   const [cullingStats, setCullingStats] = useState<MeshCullingStats | null>(null);
   const [outfitTexVersion, setOutfitTexVersion] = useState<number>(0);
+  const [isNativeVrmModel, setIsNativeVrmModel] = useState<boolean>(false);
+  const outfitRebuildTimerRef = useRef<number | null>(null);
+  const outfitPrevStructRef = useRef<{
+    outfits: CharacterProjectState["outfits"];
+    meshCulling: CharacterProjectState["meshCulling"];
+    outfitTexVersion: number;
+    modelVersion: number;
+  } | null>(null);
   const [savedProjects, setSavedProjects] = useState<SavedCharacterProjectEntry[]>(() =>
     loadSavedCharacterProjects(),
   );
@@ -706,6 +717,7 @@ export function Character3DStudio({
     viewportCtrlRef.current = vp;
     compositorRef.current = comp;
     hairMatCtrlRef.current = hairMat;
+    vp.setStageTheme(projectRef.current.rendering.stageTheme);
 
     const testDeltaQuat = new THREE.Quaternion();
     const raycaster = new THREE.Raycaster();
@@ -1505,6 +1517,7 @@ export function Character3DStudio({
         const rigCtrl = createRigAndMorphController(handle.root, handle.primaryMesh);
         inspectedRef.current = handle;
         rigCtrlRef.current = rigCtrl;
+        setIsNativeVrmModel(handle.isNativeVrm);
 
         // Dispose any prior mesh culling controller and attach fresh index-buffer controller
         if (meshCullCtrlRef.current) {
@@ -1521,9 +1534,11 @@ export function Character3DStudio({
 
         // Build head-anchored scalp frame for Phase 2 Hair Studio
         const headBone =
-          handle.primaryMesh && (handle.primaryMesh as THREE.SkinnedMesh).isSkinnedMesh
+          (handle.primaryMesh && (handle.primaryMesh as THREE.SkinnedMesh).isSkinnedMesh
             ? findHeadBoneIndex(handle.primaryMesh as THREE.SkinnedMesh).bone
-            : null;
+            : null) ??
+          rigCtrl.bonesByCanonical.get("Head")?.bone ??
+          null;
         const scalpFrame = computeHeadScalpFrame(handle.diagnostics, headBone, handle.root);
         scalpFrameRef.current = scalpFrame;
 
@@ -1700,6 +1715,7 @@ export function Character3DStudio({
         procParams,
         frame.ellipsoid,
         excludedSet,
+        project.hair.sculptingCage,
       );
       allStrands.push(...generated);
     }
@@ -1905,35 +1921,78 @@ export function Character3DStudio({
       }
     }
 
-    buildOutfitGroupMeshes(
-      vp.outfitGroup,
-      project.outfits.items,
-      handle.primaryMesh,
-      handle.root,
-      rigCtrl,
-      meshCullCtrlRef.current?.originalIndex ?? null,
-      outfitImageCacheRef.current,
-      customOutfitGlbCacheRef.current,
-    );
+    const runOutfitRebuild = () => {
+      if (cancelled) return;
+      const latestOutfits = projectRef.current.outfits.items;
+      const latestCulling = projectRef.current.meshCulling;
+      const latestHandle = inspectedRef.current;
+      const latestRig = rigCtrlRef.current;
+      const latestVp = viewportCtrlRef.current;
+      if (!latestVp || !latestHandle || !latestHandle.primaryMesh) return;
 
-    if (meshCullCtrlRef.current) {
-      const autoHidden = getAutoHiddenRegionsForOutfits(project.outfits.items);
-      const hiddenSet = computeEffectiveHiddenRegions(project.meshCulling, autoHidden);
-      setCullingStats(
-        applyMeshCulling(
-          meshCullCtrlRef.current,
-          hiddenSet,
-          project.meshCulling.previewHiddenWireframe,
-        ),
+      buildOutfitGroupMeshes(
+        latestVp.outfitGroup,
+        latestOutfits,
+        latestHandle.primaryMesh,
+        latestHandle.root,
+        latestRig,
+        meshCullCtrlRef.current?.originalIndex ?? null,
+        outfitImageCacheRef.current,
+        customOutfitGlbCacheRef.current,
       );
+
+      if (meshCullCtrlRef.current) {
+        const autoHidden = getAutoHiddenRegionsForOutfits(latestOutfits);
+        const hiddenSet = computeEffectiveHiddenRegions(latestCulling, autoHidden);
+        setCullingStats(
+          applyMeshCulling(
+            meshCullCtrlRef.current,
+            hiddenSet,
+            latestCulling.previewHiddenWireframe,
+          ),
+        );
+      }
+
+      if (projectRef.current.rendering.shaderMode === "toon") {
+        syncToonToCurrentScene(projectRef.current.rendering);
+      }
+    };
+
+    const prevStruct = outfitPrevStructRef.current;
+    const structuralChange =
+      !prevStruct ||
+      prevStruct.outfits !== project.outfits ||
+      prevStruct.meshCulling !== project.meshCulling ||
+      prevStruct.outfitTexVersion !== outfitTexVersion ||
+      prevStruct.modelVersion !== modelVersion;
+
+    outfitPrevStructRef.current = {
+      outfits: project.outfits,
+      meshCulling: project.meshCulling,
+      outfitTexVersion,
+      modelVersion,
+    };
+
+    if (outfitRebuildTimerRef.current !== null) {
+      window.clearTimeout(outfitRebuildTimerRef.current);
+      outfitRebuildTimerRef.current = null;
     }
 
-    if (projectRef.current.rendering.shaderMode === "toon") {
-      syncToonToCurrentScene(projectRef.current.rendering);
+    if (structuralChange) {
+      runOutfitRebuild();
+    } else {
+      outfitRebuildTimerRef.current = window.setTimeout(() => {
+        outfitRebuildTimerRef.current = null;
+        runOutfitRebuild();
+      }, 110);
     }
 
     return () => {
       cancelled = true;
+      if (outfitRebuildTimerRef.current !== null) {
+        window.clearTimeout(outfitRebuildTimerRef.current);
+        outfitRebuildTimerRef.current = null;
+      }
     };
   }, [
     project.outfits,
@@ -1980,6 +2039,10 @@ export function Character3DStudio({
     toonCtrlRef.current?.updateUniforms(project.rendering);
     toonCtrlRef.current?.syncOutlines();
   }, [project.rendering]);
+
+  useEffect(() => {
+    viewportCtrlRef.current?.setStageTheme(project.rendering.stageTheme);
+  }, [project.rendering.stageTheme]);
 
   const diagnostics = inspectedRef.current?.diagnostics ?? null;
 
@@ -4508,7 +4571,120 @@ export function Character3DStudio({
               </section>
             )}
 
-            {/* 2. Procedural Head / Face Morph Targets (Face & Skin mode) */}
+            {/* 2. Quick Anime Face Proportions + Procedural Head Morphs (Face & Skin mode) */}
+            {workspaceMode === "face" && isNativeVrmModel && (
+              <div
+                data-testid="native-vrm-notice"
+                className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100 leading-relaxed"
+              >
+                <span className="font-semibold text-amber-200">
+                  Native VRM multi-material active:
+                </span>{" "}
+                Native MToon textures, eye shaders, body proportions, hair & pose controls are live.
+              </div>
+            )}
+
+            {workspaceMode === "face" && !isNativeVrmModel && (
+              <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-[#141926] text-xs font-semibold text-slate-100">
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+                    Quick Anime Face Proportions
+                  </span>
+                </div>
+                {(() => {
+                  const eyeDecal = project.decals.find((d) => d.category === "eyes");
+                  const browDecal = project.decals.find((d) => d.category === "eyebrows");
+                  const mouthDecal = project.decals.find((d) => d.category === "mouth");
+                  const patchCategoryDecal = (
+                    category: "eyes" | "eyebrows" | "mouth",
+                    patch: Partial<(typeof project.decals)[number]>,
+                  ) => {
+                    setProject((prev) => ({
+                      ...prev,
+                      decals: prev.decals.map((d) =>
+                        d.category === category ? { ...d, ...patch } : d,
+                      ),
+                    }));
+                  };
+                  return (
+                    <div className="p-3 space-y-2">
+                      {eyeDecal && (
+                        <>
+                          <StudioSlider
+                            label="Eye Size"
+                            value={eyeDecal.scaleX}
+                            min={0.6}
+                            max={1.5}
+                            step={0.02}
+                            displayValue={`${Math.round(eyeDecal.scaleX * 100)}%`}
+                            testId="quick-face-eye-size"
+                            onChange={(v) => {
+                              patchCategoryDecal("eyes", { scaleX: v, scaleY: v });
+                            }}
+                          />
+                          <StudioSlider
+                            label="Eye Spacing"
+                            value={eyeDecal.x}
+                            min={0.11}
+                            max={0.26}
+                            step={0.005}
+                            displayValue={`${Math.round(eyeDecal.x * 1000)}`}
+                            testId="quick-face-eye-spacing"
+                            onChange={(v) => patchCategoryDecal("eyes", { x: v })}
+                          />
+                          <StudioSlider
+                            label="Eye Height"
+                            value={eyeDecal.y}
+                            min={0.42}
+                            max={0.64}
+                            step={0.005}
+                            displayValue={`${Math.round(eyeDecal.y * 100)}%`}
+                            testId="quick-face-eye-height"
+                            onChange={(v) => patchCategoryDecal("eyes", { y: v })}
+                          />
+                          <StudioSlider
+                            label="Eye Tilt"
+                            value={eyeDecal.rotation}
+                            min={-25}
+                            max={25}
+                            step={1}
+                            displayValue={`${eyeDecal.rotation > 0 ? "+" : ""}${Math.round(eyeDecal.rotation)}°`}
+                            testId="quick-face-eye-tilt"
+                            onChange={(v) => patchCategoryDecal("eyes", { rotation: v })}
+                          />
+                        </>
+                      )}
+                      {browDecal && (
+                        <StudioSlider
+                          label="Brow Height"
+                          value={browDecal.y}
+                          min={0.32}
+                          max={0.54}
+                          step={0.005}
+                          displayValue={`${Math.round(browDecal.y * 100)}%`}
+                          testId="quick-face-brow-height"
+                          onChange={(v) => patchCategoryDecal("eyebrows", { y: v })}
+                        />
+                      )}
+                      {mouthDecal && (
+                        <StudioSlider
+                          label="Mouth Height"
+                          value={mouthDecal.y}
+                          min={0.7}
+                          max={0.9}
+                          step={0.005}
+                          displayValue={`${Math.round(mouthDecal.y * 100)}%`}
+                          testId="quick-face-mouth-height"
+                          onChange={(v) => patchCategoryDecal("mouth", { y: v })}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+            )}
+
             {workspaceMode === "face" && (
               <section className="rounded-lg border border-slate-800 bg-[#0f131e] overflow-hidden">
                 <button

@@ -11,28 +11,174 @@ import type {
 export const COMPOSITOR_SIZE = 2048;
 const SKIN_WORK_SIZE = 512;
 
+export type DecalRecolorMode = "iris" | "ink" | "tint" | "none";
+
 export interface DecalPresetDescriptor {
   id: string;
   label: string;
   category: DecalCategory;
   defaultMirrorX: boolean;
+  imageUrl?: string;
+  recolorMode?: DecalRecolorMode;
+  drawScale?: number;
 }
 
 export const BUILTIN_DECAL_PRESETS: DecalPresetDescriptor[] = [
-  // Eyes
-  { id: "eye-shonen-sharp", label: "Shonen Sharp", category: "eyes", defaultMirrorX: true },
-  { id: "eye-gentle-round", label: "Gentle Round", category: "eyes", defaultMirrorX: true },
-  { id: "eye-fierce-narrow", label: "Cool Narrow", category: "eyes", defaultMirrorX: true },
-  { id: "eye-sparkle-moe", label: "Sparkle Anime", category: "eyes", defaultMirrorX: true },
-  { id: "eye-happy-arc", label: "Happy Closed ^^", category: "eyes", defaultMirrorX: true },
-  { id: "eye-surprised-wide", label: "Surprised Wide", category: "eyes", defaultMirrorX: true },
+  // Eyes (AI-illustrated anime transparent PNGs matching uploaded anchor eye + smart iris recoloring)
+  {
+    id: "eye-shonen-sharp",
+    label: "Shonen Sharp",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_shonen_sharp.png",
+    recolorMode: "iris",
+    drawScale: 1.52,
+  },
+  {
+    id: "eye-gentle-round",
+    label: "Gentle Protagonist",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_gentle_round.png",
+    recolorMode: "iris",
+    drawScale: 1.52,
+  },
+  {
+    id: "eye-sparkle-moe",
+    label: "Sparkle Shojo",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_sparkle_shojo.png",
+    recolorMode: "iris",
+    drawScale: 1.56,
+  },
+  {
+    id: "eye-fierce-narrow",
+    label: "Cool Rival",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_fierce_cool.png",
+    recolorMode: "iris",
+    drawScale: 1.5,
+  },
+  {
+    id: "eye-calm-stoic",
+    label: "Calm Stoic",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_calm_stoic.png",
+    recolorMode: "iris",
+    drawScale: 1.48,
+  },
+  {
+    id: "eye-surprised-wide",
+    label: "Surprised Wide",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_surprised_wide.png",
+    recolorMode: "iris",
+    drawScale: 1.54,
+  },
+  {
+    id: "eye-cat-slit",
+    label: "Cat Slit",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_cat_slit.png",
+    recolorMode: "iris",
+    drawScale: 1.5,
+  },
+  {
+    id: "eye-star-idol",
+    label: "Star Idol",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_star_idol.png",
+    recolorMode: "iris",
+    drawScale: 1.54,
+  },
+  {
+    id: "eye-heart-pupil",
+    label: "Heart Catchlight",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_heart_pupil.png",
+    recolorMode: "iris",
+    drawScale: 1.54,
+  },
+  {
+    id: "eye-happy-arc",
+    label: "Happy Closed ^^",
+    category: "eyes",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/eye_happy_arc.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
   // Eyebrows
-  { id: "brow-determined", label: "Determined", category: "eyebrows", defaultMirrorX: true },
-  { id: "brow-gentle", label: "Gentle Arch", category: "eyebrows", defaultMirrorX: true },
-  { id: "brow-bold", label: "Bold Shonen", category: "eyebrows", defaultMirrorX: true },
-  { id: "brow-angry", label: "Angry Furrowed", category: "eyebrows", defaultMirrorX: true },
-  { id: "brow-worried", label: "Sad / Worried", category: "eyebrows", defaultMirrorX: true },
-  { id: "brow-high-arch", label: "Surprised High", category: "eyebrows", defaultMirrorX: true },
+  {
+    id: "brow-neutral",
+    label: "Natural",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_neutral.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
+  {
+    id: "brow-determined",
+    label: "Determined",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_determined.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
+  {
+    id: "brow-gentle",
+    label: "Gentle Arch",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_gentle.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
+  {
+    id: "brow-bold",
+    label: "Bold Shonen",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_bold.png",
+    recolorMode: "ink",
+    drawScale: 1.4,
+  },
+  {
+    id: "brow-angry",
+    label: "Angry Furrowed",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_angry.png",
+    recolorMode: "ink",
+    drawScale: 1.4,
+  },
+  {
+    id: "brow-worried",
+    label: "Sad / Worried",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_worried.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
+  {
+    id: "brow-high-arch",
+    label: "Surprised High",
+    category: "eyebrows",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/brow_gentle.png",
+    recolorMode: "ink",
+    drawScale: 1.38,
+  },
   // Highlights
   {
     id: "highlight-twin-star",
@@ -54,27 +200,181 @@ export const BUILTIN_DECAL_PRESETS: DecalPresetDescriptor[] = [
   },
   { id: "highlight-glint", label: "Shonen Glint", category: "highlights", defaultMirrorX: true },
   // Mouths
-  { id: "mouth-neutral", label: "Neutral Line", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-warm-smile", label: "Warm Smile", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-cheerful-grin", label: "Cheerful Grin", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-smirk", label: "Fierce Smirk", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-angry-grit", label: "Angry Grit", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-sad-pout", label: "Sad Pout", category: "mouth", defaultMirrorX: false },
-  { id: "mouth-surprised-o", label: "Surprised O", category: "mouth", defaultMirrorX: false },
+  {
+    id: "mouth-neutral",
+    label: "Neutral Line",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_neutral.png",
+    recolorMode: "ink",
+    drawScale: 1.25,
+  },
+  {
+    id: "mouth-warm-smile",
+    label: "Warm Smile",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_warm_smile.png",
+    recolorMode: "ink",
+    drawScale: 1.25,
+  },
+  {
+    id: "mouth-cheerful-grin",
+    label: "Cheerful Grin",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_cheerful_grin.png",
+    recolorMode: "none",
+    drawScale: 1.28,
+  },
+  {
+    id: "mouth-smirk",
+    label: "Fierce Smirk",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_smirk.png",
+    recolorMode: "ink",
+    drawScale: 1.25,
+  },
+  {
+    id: "mouth-angry-grit",
+    label: "Angry Grit",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_angry_grit.png",
+    recolorMode: "none",
+    drawScale: 1.28,
+  },
+  {
+    id: "mouth-sad-pout",
+    label: "Sad Pout",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_sad_pout.png",
+    recolorMode: "ink",
+    drawScale: 1.22,
+  },
+  {
+    id: "mouth-surprised-o",
+    label: "Surprised O",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/viseme_o.png",
+    recolorMode: "none",
+    drawScale: 1.1,
+  },
+  {
+    id: "mouth-cat-w",
+    label: "Cat Smile :3",
+    category: "mouth",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mouth_cat_w.png",
+    recolorMode: "ink",
+    drawScale: 1.24,
+  },
   // Noses
-  { id: "nose-anime-wedge", label: "Anime Shadow", category: "nose", defaultMirrorX: false },
-  { id: "nose-soft-dot", label: "Minimal Dot", category: "nose", defaultMirrorX: false },
-  { id: "nose-sharp-line", label: "Sharp Bridge", category: "nose", defaultMirrorX: false },
+  {
+    id: "nose-anime-wedge",
+    label: "Anime Minimal",
+    category: "nose",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/nose_anime_minimal.png",
+    recolorMode: "none",
+    drawScale: 0.72,
+  },
+  {
+    id: "nose-soft-dot",
+    label: "Minimal Dot",
+    category: "nose",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/nose_soft_dot.png",
+    recolorMode: "ink",
+    drawScale: 0.65,
+  },
+  {
+    id: "nose-sharp-line",
+    label: "Sharp Manga",
+    category: "nose",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/nose_sharp_manga.png",
+    recolorMode: "none",
+    drawScale: 0.85,
+  },
   // Blush
-  { id: "blush-soft", label: "Rosy Glow", category: "blush", defaultMirrorX: true },
-  { id: "blush-hatch", label: "Manga Hatch ///", category: "blush", defaultMirrorX: true },
+  {
+    id: "blush-soft",
+    label: "Rosy Glow",
+    category: "blush",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/blush_soft_cheek.png",
+    recolorMode: "tint",
+    drawScale: 1.38,
+  },
+  {
+    id: "blush-hatch",
+    label: "Manga Hatch ///",
+    category: "blush",
+    defaultMirrorX: true,
+    imageUrl: "/decals/vroid3d/blush_anime_hatch.png",
+    recolorMode: "tint",
+    drawScale: 1.38,
+  },
   { id: "blush-bridge", label: "Across-Nose Glow", category: "blush", defaultMirrorX: false },
   // Marks
   { id: "mark-beauty-mole", label: "Beauty Mole", category: "marks", defaultMirrorX: false },
-  { id: "mark-cheek-scar", label: "Battle Scar", category: "marks", defaultMirrorX: false },
+  {
+    id: "mark-cheek-scar",
+    label: "Battle Scar",
+    category: "marks",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mark_cheek_scar.png",
+    recolorMode: "tint",
+    drawScale: 1.15,
+  },
+  {
+    id: "mark-nose-bandage",
+    label: "Nose Bandage",
+    category: "marks",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mark_nose_bandage.png",
+    recolorMode: "none",
+    drawScale: 1.25,
+  },
+  {
+    id: "mark-sweat-drop",
+    label: "Anime Sweat Drop",
+    category: "marks",
+    defaultMirrorX: false,
+    imageUrl: "/decals/vroid3d/mark_sweat_drop.png",
+    recolorMode: "none",
+    drawScale: 0.9,
+  },
   { id: "mark-forehead-crest", label: "Forehead Crest", category: "marks", defaultMirrorX: false },
   { id: "mark-freckles", label: "Freckles", category: "marks", defaultMirrorX: true },
 ];
+
+const EXTRA_ANIM_DECAL_ASSETS: Record<
+  string,
+  { url: string; recolorMode: DecalRecolorMode; drawScale: number }
+> = {
+  "eye-blink-half": {
+    url: "/decals/vroid3d/eye_blink_half.png",
+    recolorMode: "iris",
+    drawScale: 1.5,
+  },
+  "eye-blink-closed": {
+    url: "/decals/vroid3d/eye_blink_closed.png",
+    recolorMode: "ink",
+    drawScale: 1.42,
+  },
+  "viseme-a": { url: "/decals/vroid3d/viseme_a.png", recolorMode: "none", drawScale: 1.22 },
+  "viseme-i": { url: "/decals/vroid3d/viseme_i.png", recolorMode: "none", drawScale: 1.22 },
+  "viseme-u": { url: "/decals/vroid3d/viseme_u.png", recolorMode: "none", drawScale: 0.96 },
+  "viseme-e": { url: "/decals/vroid3d/viseme_e.png", recolorMode: "none", drawScale: 1.22 },
+  "viseme-o": { url: "/decals/vroid3d/viseme_o.png", recolorMode: "none", drawScale: 1.1 },
+};
+
+const PRESET_BY_ID = new Map(BUILTIN_DECAL_PRESETS.map((p) => [p.id, p]));
 
 export function presetsForCategory(category: DecalCategory): DecalPresetDescriptor[] {
   return BUILTIN_DECAL_PRESETS.filter((p) => p.category === category);
@@ -785,6 +1085,7 @@ export class FaceDecalCompositor {
   private readonly decalLayerCanvas: HTMLCanvasElement;
   private readonly decalLayerCtx: CanvasRenderingContext2D;
   private readonly imageCache = new Map<string, HTMLImageElement>();
+  private readonly recoloredCache = new Map<string, HTMLCanvasElement>();
   private onImageLoadedCallback: (() => void) | null = null;
   private boundHandle: InspectedModelHandle | null = null;
   private lastBaseSkinKey = "";
@@ -829,11 +1130,89 @@ export class FaceDecalCompositor {
     this.boundHandle = handle;
     this.lastBaseSkinKey = "";
     this.texture.flipY = handle.originalFlipY;
+    if (handle.isNativeVrm) return;
     for (const mat of handle.skinMaterials) {
       mat.map = this.texture;
       mat.color.setHex(0xffffff);
       mat.needsUpdate = true;
     }
+  }
+
+  private getRecoloredDecalSource(
+    assetUrl: string,
+    img: HTMLImageElement,
+    mode: DecalRecolorMode,
+    hexColor: string,
+  ): CanvasImageSource {
+    if (mode === "none") return img;
+    const key = `${assetUrl}|${mode}|${hexColor.toLowerCase()}`;
+    const hit = this.recoloredCache.get(key);
+    if (hit) return hit;
+
+    const w = img.naturalWidth || 256;
+    const h = img.naturalHeight || 256;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return img;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const target = new THREE.Color(hexColor || "#3b82f6");
+    const targetHsl = { h: 0, s: 0, l: 0 };
+    target.getHSL(targetHsl);
+    const tmpCol = new THREE.Color();
+    const tmpHsl = { h: 0, s: 0, l: 0 };
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3]!;
+      if (a < 4) continue;
+      const r = d[i]! / 255;
+      const g = d[i + 1]! / 255;
+      const b = d[i + 2]! / 255;
+
+      if (mode === "ink") {
+        // Tint dark ink lines smoothly while preserving readability
+        d[i] = Math.round(target.r * 255 * 0.85 + r * 255 * 0.15);
+        d[i + 1] = Math.round(target.g * 255 * 0.85 + g * 255 * 0.15);
+        d[i + 2] = Math.round(target.b * 255 * 0.85 + b * 255 * 0.15);
+        continue;
+      }
+
+      if (mode === "tint") {
+        tmpCol.setRGB(r, g, b);
+        tmpCol.getHSL(tmpHsl);
+        tmpCol.setHSL(targetHsl.h, Math.min(1, targetHsl.s * 0.78 + tmpHsl.s * 0.22), tmpHsl.l);
+        d[i] = Math.round(tmpCol.r * 255);
+        d[i + 1] = Math.round(tmpCol.g * 255);
+        d[i + 2] = Math.round(tmpCol.b * 255);
+        continue;
+      }
+
+      // "iris" mode: leave white sclera/highlights (s<0.16, l>0.68) and black lashes/pupil (l<0.14) untouched
+      tmpCol.setRGB(r, g, b);
+      tmpCol.getHSL(tmpHsl);
+      if (tmpHsl.l > 0.86 || (tmpHsl.s < 0.16 && tmpHsl.l > 0.68) || tmpHsl.l < 0.13) {
+        continue;
+      }
+      const blendL = THREE.MathUtils.clamp(tmpHsl.l * 0.82 + targetHsl.l * 0.22, 0.08, 0.88);
+      const blendS = THREE.MathUtils.clamp(targetHsl.s * 0.85 + tmpHsl.s * 0.15, 0.12, 1.0);
+      tmpCol.setHSL(targetHsl.h, blendS, blendL);
+      d[i] = Math.round(tmpCol.r * 255);
+      d[i + 1] = Math.round(tmpCol.g * 255);
+      d[i + 2] = Math.round(tmpCol.b * 255);
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    if (this.recoloredCache.size > 48) {
+      const oldest = this.recoloredCache.keys().next().value;
+      if (oldest) this.recoloredCache.delete(oldest);
+    }
+    this.recoloredCache.set(key, canvas);
+    return canvas;
   }
 
   private getOrLoadImage(dataUrl: string): HTMLImageElement | null {
@@ -976,7 +1355,20 @@ export class FaceDecalCompositor {
             dctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
           }
         } else {
-          drawBuiltinDecalVector(dctx, decal, unit);
+          const presetAsset =
+            EXTRA_ANIM_DECAL_ASSETS[decal.presetId] ?? PRESET_BY_ID.get(decal.presetId);
+          const assetUrl = presetAsset && "url" in presetAsset ? presetAsset.url : undefined;
+          const img = assetUrl ? this.getOrLoadImage(assetUrl) : null;
+          if (img && assetUrl && presetAsset) {
+            const mode: DecalRecolorMode = presetAsset.recolorMode ?? "none";
+            const src = this.getRecoloredDecalSource(assetUrl, img, mode, decal.color);
+            const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+            const drawH = unit * (presetAsset.drawScale ?? 1.42);
+            const drawW = drawH * aspect;
+            dctx.drawImage(src, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+          } else {
+            drawBuiltinDecalVector(dctx, decal, unit);
+          }
         }
 
         dctx.restore();
@@ -1059,6 +1451,7 @@ export class FaceDecalCompositor {
   public dispose(): void {
     this.texture.dispose();
     this.imageCache.clear();
+    this.recoloredCache.clear();
   }
 }
 

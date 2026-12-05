@@ -144,7 +144,9 @@ async function loadCharacterFromUrl(
     const manager = new THREE.LoadingManager();
     let pending = 0;
     const texturesDone = new Promise<void>((resolve) => {
-      manager.onStart = () => { pending++; };
+      manager.onStart = () => {
+        pending++;
+      };
       manager.onLoad = () => resolve();
       manager.onError = (u) => console.warn("FBX texture failed:", u);
     });
@@ -157,7 +159,13 @@ async function loadCharacterFromUrl(
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       mats.forEach((mat) => {
         const mm = mat as THREE.MeshPhongMaterial;
-        if (mm.map) { mm.map.colorSpace = THREE.SRGBColorSpace; mm.map.needsUpdate = true; }
+        if (mm.map) {
+          mm.map.colorSpace = THREE.SRGBColorSpace;
+          mm.map.needsUpdate = true;
+          if (mm.color && mm.color.r === 0 && mm.color.g === 0 && mm.color.b === 0) {
+            mm.color.setHex(0xffffff);
+          }
+        }
         if (mm.emissiveMap) mm.emissiveMap.colorSpace = THREE.SRGBColorSpace;
       });
     });
@@ -216,4 +224,3 @@ export async function loadCharacterModel(
     throw err;
   }
 }
-

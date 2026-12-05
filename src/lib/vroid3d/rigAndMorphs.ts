@@ -220,32 +220,32 @@ export function installProceduralFaceMorphs(
     // Proportional radial envelope prevents narrow chin/mouth areas from ever collapsing or crossing X=0
     const radialScale = Math.min(1, absRx);
 
-    // 1. Jaw Width: subtly widens/narrows lower jawline (sculpted VRoid range ±8mm per side)
+    // 1. Jaw Width: cleanly widens/narrows lower jawline (±15mm per side)
     {
-      const yBell = Math.exp(-Math.pow((ry + 0.56) / 0.32, 2));
-      const zMask = smoothstep(-0.45, 0.2, rz);
-      const xMask = smoothstep(0.18, 0.6, absRx);
+      const yBell = Math.exp(-Math.pow((ry + 0.56) / 0.34, 2));
+      const zMask = smoothstep(-0.45, 0.18, rz);
+      const xMask = smoothstep(0.14, 0.56, absRx);
       const weight = hb * yBell * zMask * xMask * radialScale;
       if (weight > 1e-4) {
-        deltaLocal.set(signX * 0.009 * weight, 0, 0.0015 * weight).applyMatrix3(invLinear);
+        deltaLocal.set(signX * 0.015 * weight, 0, 0.002 * weight).applyMatrix3(invLinear);
         buffers.jawWidth[i * 3] = deltaLocal.x;
         buffers.jawWidth[i * 3 + 1] = deltaLocal.y;
         buffers.jawWidth[i * 3 + 2] = deltaLocal.z;
       }
     }
 
-    // 2. Chin Pointiness: clean anime V-chin taper (subtle ±6.5mm vertical/forward + gentle side taper)
+    // 2. Chin Pointiness: clean anime V-chin taper (±14mm vertical/forward + gentle side taper)
     {
-      const yChin = Math.exp(-Math.pow((ry + 0.84) / 0.25, 2));
-      const zFront = smoothstep(0.05, 0.58, rz);
-      const centerPeak = Math.exp(-Math.pow(absRx / 0.3, 2));
-      const sideTaper = smoothstep(0.2, 0.52, absRx) * (1 - smoothstep(0.62, 0.95, absRx));
+      const yChin = Math.exp(-Math.pow((ry + 0.84) / 0.27, 2));
+      const zFront = smoothstep(0.02, 0.54, rz);
+      const centerPeak = Math.exp(-Math.pow(absRx / 0.32, 2));
+      const sideTaper = smoothstep(0.18, 0.5, absRx) * (1 - smoothstep(0.62, 0.95, absRx));
       const wTip = hb * yChin * zFront * centerPeak;
       const wSide = hb * yChin * zFront * sideTaper * radialScale;
       if (wTip > 1e-4 || wSide > 1e-4) {
-        const dx = -signX * 0.0045 * wSide;
-        const dy = -0.0065 * wTip;
-        const dz = 0.005 * wTip;
+        const dx = -signX * 0.0085 * wSide;
+        const dy = -0.0135 * wTip;
+        const dz = 0.008 * wTip;
         deltaLocal.set(dx, dy, dz).applyMatrix3(invLinear);
         buffers.chinPointiness[i * 3] = deltaLocal.x;
         buffers.chinPointiness[i * 3 + 1] = deltaLocal.y;
@@ -253,15 +253,15 @@ export function installProceduralFaceMorphs(
       }
     }
 
-    // 3. Cheek Fullness: natural sculpted-to-soft mid-cheek volume (±7mm)
+    // 3. Cheek Fullness: natural sculpted-to-soft mid-cheek volume (±13mm)
     {
-      const yCheek = Math.exp(-Math.pow((ry + 0.2) / 0.28, 2));
-      const xCheek = Math.exp(-Math.pow((absRx - 0.58) / 0.3, 2));
-      const zCheek = smoothstep(-0.15, 0.38, rz);
+      const yCheek = Math.exp(-Math.pow((ry + 0.2) / 0.3, 2));
+      const xCheek = Math.exp(-Math.pow((absRx - 0.56) / 0.32, 2));
+      const zCheek = smoothstep(-0.18, 0.36, rz);
       const weight = hb * yCheek * xCheek * zCheek * radialScale;
       if (weight > 1e-4) {
         deltaLocal
-          .set(signX * 0.007 * weight, -0.001 * weight, 0.005 * weight)
+          .set(signX * 0.013 * weight, -0.0018 * weight, 0.008 * weight)
           .applyMatrix3(invLinear);
         buffers.cheekFullness[i * 3] = deltaLocal.x;
         buffers.cheekFullness[i * 3 + 1] = deltaLocal.y;
@@ -269,26 +269,26 @@ export function installProceduralFaceMorphs(
       }
     }
 
-    // 4. Head Width: clean horizontal cranial/facial breadth (±9mm)
+    // 4. Head Width: clean horizontal cranial/facial breadth (±16mm)
     {
-      const yFade = smoothstep(-0.98, -0.45, ry);
+      const yFade = smoothstep(-0.98, -0.42, ry);
       const weight = hb * yFade;
       if (weight > 1e-4) {
-        deltaLocal.set(rx * 0.0095 * weight, 0, 0).applyMatrix3(invLinear);
+        deltaLocal.set(rx * 0.016 * weight, 0, 0).applyMatrix3(invLinear);
         buffers.headWidth[i * 3] = deltaLocal.x;
         buffers.headWidth[i * 3 + 1] = deltaLocal.y;
         buffers.headWidth[i * 3 + 2] = deltaLocal.z;
       }
     }
 
-    // 5. Face Length: smooth vertical elongation of lower face (±8mm)
+    // 5. Face Length: smooth vertical elongation of lower face (±15mm)
     {
-      const lowerMask = 1 - smoothstep(-0.12, 0.42, ry);
-      const neckSafe = smoothstep(-1.02, -0.6, ry);
-      const zMask = smoothstep(-0.35, 0.25, rz);
+      const lowerMask = 1 - smoothstep(-0.1, 0.45, ry);
+      const neckSafe = smoothstep(-1.02, -0.58, ry);
+      const zMask = smoothstep(-0.35, 0.22, rz);
       const weight = hb * lowerMask * neckSafe * zMask;
       if (weight > 1e-4) {
-        deltaLocal.set(0, -0.008 * weight, 0).applyMatrix3(invLinear);
+        deltaLocal.set(0, -0.015 * weight, 0).applyMatrix3(invLinear);
         buffers.faceLength[i * 3] = deltaLocal.x;
         buffers.faceLength[i * 3 + 1] = deltaLocal.y;
         buffers.faceLength[i * 3 + 2] = deltaLocal.z;
@@ -416,6 +416,13 @@ export function applyBodySliders(
 ): void {
   const { root, restRootPosition, restRootScale, bonesByCanonical } = controller;
 
+  // Snapshot active pose quaternions & temporarily evaluate bind T-pose for accurate grounding
+  const savedQuats: Array<{ bone: THREE.Bone; q: THREE.Quaternion }> = [];
+  bonesByCanonical.forEach((entry) => {
+    savedQuats.push({ bone: entry.bone, q: entry.bone.quaternion.clone() });
+    entry.bone.quaternion.copy(entry.restQuaternion);
+  });
+
   // 1. Restore all controlled bones & root transforms to exact bind rest state first (100% lossless!)
   root.scale.copy(restRootScale).multiplyScalar(sliders.height);
   root.position.copy(restRootPosition);
@@ -423,37 +430,54 @@ export function applyBodySliders(
 
   const get = (canon: string) => bonesByCanonical.get(canon);
 
-  // 2. Chest / Torso Scale (smoothly distributed across Spine -> Spine1 -> Spine2 for organic taper)
+  // 2. Hip Width -> Waist Width -> Chest / Torso Scale (cumulative inverse chain prevents double-scaling!)
+  const hipW = sliders.hipWidth ?? 1.0;
+  const waistW = sliders.waistWidth ?? 1.0;
   const chest = sliders.chestScale;
   const shoulderW = sliders.shoulderWidth;
 
-  const spine0X = 1 + (chest - 1) * 0.3;
-  const spine0Z = 1 + (chest - 1) * 0.32;
-  const cum1X = 1 + (chest - 1) * 0.62;
-  const cum1Z = 1 + (chest - 1) * 0.65;
-  const cumChestX = (1 + (chest - 1) * 0.85) * (1 + (shoulderW - 1) * 0.32);
-  const cumChestZ = 1 + (chest - 1) * 0.82;
+  const hipX = 1 + (hipW - 1) * 0.85;
+  const hipZ = 1 + (hipW - 1) * 0.65;
+  const hips = get("Hips");
+  if (hips) {
+    hips.bone.scale.set(hips.restScale.x * hipX, hips.restScale.y, hips.restScale.z * hipZ);
+  }
+
+  // Target world scales at each spine segment: Waist -> Mid -> Chest
+  const cum0X = 1 + (waistW - 1) * 0.72 + (chest - 1) * 0.18;
+  const cum0Z = 1 + (waistW - 1) * 0.65 + (chest - 1) * 0.22;
+  const cum1X = 1 + (waistW - 1) * 0.35 + (chest - 1) * 0.56;
+  const cum1Z = 1 + (waistW - 1) * 0.32 + (chest - 1) * 0.58;
+  const cumChestX = (1 + (chest - 1) * 0.88) * (1 + (shoulderW - 1) * 0.32);
+  const cumChestZ = 1 + (chest - 1) * 0.84;
+
+  const parentAfterHipsX = hips ? hipX : 1;
+  const parentAfterHipsZ = hips ? hipZ : 1;
 
   const spine0 = get("Spine");
   if (spine0) {
     spine0.bone.scale.set(
-      spine0.restScale.x * spine0X,
+      spine0.restScale.x * (cum0X / parentAfterHipsX),
       spine0.restScale.y,
-      spine0.restScale.z * spine0Z,
+      spine0.restScale.z * (cum0Z / parentAfterHipsZ),
     );
   }
 
   const spine1 = get("Spine1");
   if (spine1) {
-    const s1x = cum1X / (spine0 ? spine0X : 1);
-    const s1z = cum1Z / (spine0 ? spine0Z : 1);
-    spine1.bone.scale.set(spine1.restScale.x * s1x, spine1.restScale.y, spine1.restScale.z * s1z);
+    const pX = spine0 ? cum0X : parentAfterHipsX;
+    const pZ = spine0 ? cum0Z : parentAfterHipsZ;
+    spine1.bone.scale.set(
+      spine1.restScale.x * (cum1X / pX),
+      spine1.restScale.y,
+      spine1.restScale.z * (cum1Z / pZ),
+    );
   }
 
   const spine2 = get("Spine2");
   if (spine2) {
-    const parentX = spine1 ? cum1X : spine0 ? spine0X : 1;
-    const parentZ = spine1 ? cum1Z : spine0 ? spine0Z : 1;
+    const parentX = spine1 ? cum1X : spine0 ? cum0X : parentAfterHipsX;
+    const parentZ = spine1 ? cum1Z : spine0 ? cum0Z : parentAfterHipsZ;
     spine2.bone.scale.set(
       spine2.restScale.x * (cumChestX / parentX),
       spine2.restScale.y,
@@ -545,9 +569,11 @@ export function applyBodySliders(
     }
   }
 
-  // 5. Legs (Leg length/thickness scales UpLeg, inherited cleanly by Shin, counter-scaled on Foot!)
+  // 5. Legs (counter-scale Hips X/Z spread so thighs stay sculpted proportionally + counter-scale Foot!)
   const legL = sliders.legLength;
   const legT = sliders.legThickness;
+  const invHipX = hips ? 1 / Math.max(0.35, hipX) : 1;
+  const invHipZ = hips ? 1 / Math.max(0.35, hipZ) : 1;
 
   for (const side of ["Left", "Right"] as const) {
     const upLeg = get(`${side}UpLeg`);
@@ -557,9 +583,9 @@ export function applyBodySliders(
     if (upLeg) {
       const legScale = makeAxisScale(upLeg.lengthAxis, legL, legT);
       upLeg.bone.scale.set(
-        upLeg.restScale.x * legScale.x,
+        upLeg.restScale.x * legScale.x * invHipX,
         upLeg.restScale.y * legScale.y,
-        upLeg.restScale.z * legScale.z,
+        upLeg.restScale.z * legScale.z * invHipZ,
       );
 
       if (leg) {
@@ -581,7 +607,7 @@ export function applyBodySliders(
     }
   }
 
-  // 6. Re-anchor character feet cleanly to studio ground Y = 0
+  // 6. Re-anchor character feet cleanly to studio ground Y = 0 in rest T-pose
   root.updateMatrixWorld(true);
   root.traverse((o) => {
     const sm = o as THREE.SkinnedMesh;
@@ -589,17 +615,21 @@ export function applyBodySliders(
   });
 
   const currentFootY = measureLowestFootWorldY(root, bonesByCanonical);
-  // Foot sole clearance below the ankle/toe joint scales with overall height
   const targetFootY = controller.restLowestFootY * sliders.height;
   const deltaY = currentFootY - targetFootY;
   if (Math.abs(deltaY) > 1e-5) {
     root.position.y -= deltaY;
-    root.updateMatrixWorld(true);
-    root.traverse((o) => {
-      const sm = o as THREE.SkinnedMesh;
-      if (sm.isSkinnedMesh && sm.skeleton) sm.skeleton.update();
-    });
   }
+
+  // Restore any active posed quaternions after grounding so sliders never fight animation frames
+  for (const item of savedQuats) {
+    item.bone.quaternion.copy(item.q);
+  }
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    const sm = o as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && sm.skeleton) sm.skeleton.update();
+  });
 }
 
 /**

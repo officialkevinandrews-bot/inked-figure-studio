@@ -250,7 +250,32 @@ export function parseCharacterProjectJson(
   const rendering = {
     ...DEFAULT_RENDERING_SETTINGS,
     ...renderingRaw,
-    shaderMode: renderingRaw.shaderMode === "toon" ? "toon" : "studio",
+    shaderMode:
+      renderingRaw.shaderMode === "studio" || renderingRaw.shaderMode === "toon"
+        ? renderingRaw.shaderMode
+        : DEFAULT_RENDERING_SETTINGS.shaderMode,
+    stageTheme:
+      renderingRaw.stageTheme === "studio-dark" || renderingRaw.stageTheme === "bright-anime"
+        ? renderingRaw.stageTheme
+        : DEFAULT_RENDERING_SETTINGS.stageTheme,
+    shadingShift:
+      typeof renderingRaw.shadingShift === "number" && Number.isFinite(renderingRaw.shadingShift)
+        ? renderingRaw.shadingShift
+        : DEFAULT_RENDERING_SETTINGS.shadingShift,
+    faceShadingShift:
+      typeof renderingRaw.faceShadingShift === "number" &&
+      Number.isFinite(renderingRaw.faceShadingShift)
+        ? renderingRaw.faceShadingShift
+        : DEFAULT_RENDERING_SETTINGS.faceShadingShift,
+    shadingToony:
+      typeof renderingRaw.shadingToony === "number" && Number.isFinite(renderingRaw.shadingToony)
+        ? renderingRaw.shadingToony
+        : DEFAULT_RENDERING_SETTINGS.shadingToony,
+    giEqualization:
+      typeof renderingRaw.giEqualization === "number" &&
+      Number.isFinite(renderingRaw.giEqualization)
+        ? renderingRaw.giEqualization
+        : DEFAULT_RENDERING_SETTINGS.giEqualization,
     outlineWidth:
       typeof renderingRaw.outlineWidth === "number" && renderingRaw.outlineWidth > 0
         ? renderingRaw.outlineWidth

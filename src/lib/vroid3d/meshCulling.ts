@@ -148,6 +148,14 @@ export function createMeshCullingController(
   const rootBox = new THREE.Box3().setFromObject(root);
   const minY = rootBox.min.y;
   const height = Math.max(0.2, rootBox.max.y - minY);
+  const rootCenter = rootBox.getCenter(new THREE.Vector3());
+
+  const neckBone = skinned?.skeleton?.bones.find((b) => canonicalBoneName(b.name) === "Neck");
+  const headBone = skinned?.skeleton?.bones.find((b) => canonicalBoneName(b.name) === "Head");
+  const neckPos =
+    (neckBone ?? headBone)
+      ? (neckBone ?? headBone)!.getWorldPosition(new THREE.Vector3())
+      : new THREE.Vector3(rootCenter.x, minY + height * 0.825, rootCenter.z);
 
   // Precompute canonical region + protected flag per bone index
   const boneRegionByIndex: (BodyCullRegion | null)[] = [];
@@ -165,6 +173,13 @@ export function createMeshCullingController(
   const vertRegion: (BodyCullRegion | null)[] = new Array(vertCount).fill(null);
 
   for (let i = 0; i < vertCount; i++) {
+    vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(primaryMesh.matrixWorld);
+    // Protect entire neck column & upper collarbone skin descending inside collars to avoid jagged rims
+    if (vTmp.y >= neckPos.y - 0.036 && Math.hypot(vTmp.x - neckPos.x, vTmp.z - neckPos.z) < 0.095) {
+      vertRegion[i] = null;
+      continue;
+    }
+
     if (skinned && si && sw && skinned.skeleton) {
       let protectedWeight = 0;
       const weightsByRegion: Partial<Record<BodyCullRegion, number>> = {};
@@ -198,7 +213,6 @@ export function createMeshCullingController(
       }
       vertRegion[i] = bestW >= 0.3 ? bestReg : null;
     } else {
-      vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(primaryMesh.matrixWorld);
       const yFrac = (vTmp.y - minY) / height;
       const absX = Math.abs(vTmp.x);
       if (yFrac > 0.82) vertRegion[i] = null;

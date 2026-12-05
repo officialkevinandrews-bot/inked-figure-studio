@@ -82,6 +82,8 @@ export interface InspectedModelHandle {
   root: THREE.Object3D;
   primaryMesh: THREE.Mesh | null;
   skinMaterials: THREE.MeshStandardMaterial[];
+  /** True when the asset carries native VRM multi-material MToon + 3D eyes/mouth/brows. */
+  isNativeVrm: boolean;
   /** Captured original diffuse texture image from the primary skin mesh (before compositor replaces map). */
   originalSkinImage: CanvasImageSource | null;
   originalSkinColorHex: string;
@@ -1067,6 +1069,7 @@ export async function loadAndInspectModel(
   let originalSkinColorHex = "#e8c0a6";
   let originalFlipY = true;
   const skinMaterials: THREE.MeshStandardMaterial[] = [];
+  const isNativeVrm = loaded.type === "vrm";
 
   for (const m of allMeshes) {
     m.castShadow = true;
@@ -1078,6 +1081,10 @@ export async function loadAndInspectModel(
       const matId = src?.name?.trim() || `${m.name || "mesh"}#${idx}`;
       const isSkin = isPrimary || shouldTintMaterial(matId, skinDetect.all, skinDetect.targets);
       const map = src?.map ?? null;
+      const isNativeMToon = Boolean(
+        (rawMat as { isMToonMaterial?: boolean })?.isMToonMaterial ||
+        rawMat?.type === "MToonMaterial",
+      );
 
       if (isPrimary && !originalSkinImage && map?.image) {
         originalSkinImage = map.image as CanvasImageSource;
@@ -1089,6 +1096,10 @@ export async function loadAndInspectModel(
         if (hex !== "#000000") {
           originalSkinColorHex = hex;
         }
+      }
+
+      if (isNativeVrm && isNativeMToon) {
+        return rawMat;
       }
 
       const stdMat = new THREE.MeshStandardMaterial({
@@ -1105,7 +1116,7 @@ export async function loadAndInspectModel(
         metalness: isSkin ? 0.02 : 0.18,
       });
 
-      if (isSkin && isPrimary) {
+      if (!isNativeVrm && isSkin && isPrimary) {
         skinMaterials.push(stdMat);
       }
       return stdMat;
@@ -1119,7 +1130,60 @@ export async function loadAndInspectModel(
   let atlasUv: Float32Array | null = null;
   let triangleRegionFlags: Uint8Array | null = null;
 
-  if (primaryMesh) {
+  if (primaryMesh && !isNativeVrm) {
+    const prep = analyzeAndPrepareFaceUvs(primaryMesh, root);
+    analysis = prep.analysis;
+    originalUv = prep.originalUv;
+    atlasUv = prep.atlasUv;
+    triangleRegionFlags = prep.triangleRegionFlags;
+
+    // Install smooth vertex `aFaceMask` + gently soften facial normals toward head ellipsoid for anime MToon look
+    root.updateMatrixWorld(true);
+    const geo = primaryMesh.geometry;
+    const pos = geo.attributes.position;
+    const normAttr = geo.attributes.normal;
+    if (pos && pos.count > 0) {
+      const faceMask = new Float32Array(pos.count);
+      const hc = analysis.headWorldCenter;
+      const hx = Math.max(0.05, (analysis.headBboxMax[0] - analysis.headBboxMin[0]) * 0.5);
+      const hy = Math.max(0.05, (analysis.headBboxMax[1] - analysis.headBboxMin[1]) * 0.5);
+      const hz = Math.max(0.05, (analysis.headBboxMax[2] - analysis.headBboxMin[2]) * 0.5);
+      const vTmp = new THREE.Vector3();
+      const sphereN = new THREE.Vector3();
+      const curN = new THREE.Vector3();
+      const normalMat = new THREE.Matrix3().getNormalMatrix(primaryMesh.matrixWorld);
+      const invNormalMat = normalMat.clone().invert();
+
+      for (let i = 0; i < pos.count; i++) {
+        vTmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(primaryMesh.matrixWorld);
+        const ny = (vTmp.y - hc[1]) / hy;
+        const nz = (vTmp.z - hc[2]) / hz;
+        const nx = Math.abs(vTmp.x - hc[0]) / hx;
+        // Front facial mask weighted cleanly to front skull above neck transition
+        if (ny > -0.92 && ny < 1.15 && nx < 1.15 && nz > -0.35) {
+          const yF = Math.max(0, Math.min(1, (ny + 0.9) / 0.45));
+          const zF = Math.max(0, Math.min(1, (nz + 0.25) / 0.55));
+          const xF = 1 - Math.max(0, Math.min(1, (nx - 0.72) / 0.42));
+          const m = yF * zF * xF;
+          faceMask[i] = m;
+          if (normAttr && m > 0.05) {
+            sphereN
+              .set((vTmp.x - hc[0]) / hx, (vTmp.y - hc[1]) / hy, (vTmp.z - hc[2]) / hz)
+              .normalize();
+            curN
+              .set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i))
+              .applyMatrix3(normalMat)
+              .normalize();
+            curN.lerp(sphereN, m * 0.58).normalize();
+            curN.applyMatrix3(invNormalMat).normalize();
+            normAttr.setXYZ(i, curN.x, curN.y, curN.z);
+          }
+        }
+      }
+      if (normAttr) normAttr.needsUpdate = true;
+      geo.setAttribute("aFaceMask", new THREE.BufferAttribute(faceMask, 1));
+    }
+  } else if (primaryMesh) {
     const prep = analyzeAndPrepareFaceUvs(primaryMesh, root);
     analysis = prep.analysis;
     originalUv = prep.originalUv;
@@ -1273,6 +1337,7 @@ export async function loadAndInspectModel(
     root,
     primaryMesh,
     skinMaterials,
+    isNativeVrm,
     originalSkinImage,
     originalSkinColorHex,
     originalFlipY,
@@ -1281,12 +1346,14 @@ export async function loadAndInspectModel(
     triangleRegionFlags,
     bakedAtlasBaseCanvas,
     bakedOriginalBaseCanvas,
-    activeUvMode: analysis.recommendedUvMode,
+    activeUvMode: isNativeVrm ? "original" : analysis.recommendedUvMode,
     diagnostics,
   };
 
   // Apply the recommended UV mode immediately so fragmented AI models look sharp on frame 1
-  applyUvMappingMode(handle, analysis.recommendedUvMode);
+  if (!isNativeVrm) {
+    applyUvMappingMode(handle, analysis.recommendedUvMode);
+  }
 
   return handle;
 }

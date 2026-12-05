@@ -40,6 +40,13 @@ export class VroidViewportController {
   private skeletonHelper: THREE.SkeletonHelper | null = null;
   private showSkeleton = false;
   private wireframeEnabled = false;
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private gridDark: THREE.GridHelper;
+  private gridLight: THREE.GridHelper;
+  private shadowFloorMat: THREE.ShadowMaterial;
   private cameraGoal: CameraGoal | null = null;
   private rafId = 0;
   private lastTimeMs = 0;
@@ -96,12 +103,13 @@ export class VroidViewportController {
     });
     this.controls.update();
 
-    // Three-point + hemisphere studio lighting
-    const hemi = new THREE.HemisphereLight(0xf8fbff, 0x283044, 0.95);
+    // Three-point + hemisphere studio lighting (default Bright Anime Stage matching VRoid Studio / turnaround)
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xdce4f2, 1.38);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ee, 1.85);
-    keyLight.position.set(2.2, 3.4, 3.2);
+    const keyLight = new THREE.DirectionalLight(0xfffaf6, 1.05);
+    keyLight.position.set(1.8, 3.2, 3.4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 0.5;
@@ -111,33 +119,48 @@ export class VroidViewportController {
     keyLight.shadow.camera.top = 2.6;
     keyLight.shadow.camera.bottom = -0.6;
     keyLight.shadow.bias = -0.0004;
+    this.keyLight = keyLight;
     this.scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.8);
-    fillLight.position.set(-2.6, 1.9, 2.5);
+    const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.55);
+    fillLight.position.set(-2.4, 1.8, 2.6);
+    this.fillLight = fillLight;
     this.scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 1.05);
-    rimLight.position.set(-1.6, 2.8, -2.8);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.35);
+    rimLight.position.set(-1.4, 2.6, -2.8);
+    this.rimLight = rimLight;
     this.scene.add(rimLight);
 
-    // Subtle studio stage floor + ground grid
+    // Subtle studio stage floor + dark/light ground grids
     const floorGeo = new THREE.CircleGeometry(3.8, 64);
-    const floorMat = new THREE.ShadowMaterial({ opacity: 0.32 });
+    const floorMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+    this.shadowFloorMat = floorMat;
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    const grid = new THREE.GridHelper(8, 32, 0x3b82f6, 0x1f2738);
-    grid.position.y = 0.001;
-    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
-    gridMats.forEach((m) => {
+    const gridDark = new THREE.GridHelper(8, 32, 0x3b82f6, 0x1f2738);
+    gridDark.position.y = 0.001;
+    (Array.isArray(gridDark.material) ? gridDark.material : [gridDark.material]).forEach((m) => {
       m.transparent = true;
       m.opacity = 0.55;
     });
-    this.scene.add(grid);
+    this.gridDark = gridDark;
+    this.scene.add(gridDark);
+
+    const gridLight = new THREE.GridHelper(8, 32, 0xcbd5e1, 0xe2e8f0);
+    gridLight.position.y = 0.001;
+    (Array.isArray(gridLight.material) ? gridLight.material : [gridLight.material]).forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.65;
+    });
+    this.gridLight = gridLight;
+    this.scene.add(gridLight);
+
+    this.setStageTheme("bright-anime");
 
     // Structured character groups
     this.characterRoot = new THREE.Group();
@@ -205,6 +228,44 @@ export class VroidViewportController {
     this.activePointerCapture = false;
     this.controls.enabled = true;
   };
+
+  public setStageTheme(theme: "bright-anime" | "studio-dark"): void {
+    if (theme === "bright-anime") {
+      this.scene.background = new THREE.Color(0xedf0f7);
+      this.scene.fog = new THREE.Fog(0xedf0f7, 10, 24);
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.hemiLight.color.setHex(0xffffff);
+      this.hemiLight.groundColor.setHex(0xdce4f2);
+      this.hemiLight.intensity = 1.38;
+      this.keyLight.color.setHex(0xfffaf6);
+      this.keyLight.intensity = 1.05;
+      this.fillLight.color.setHex(0xf8fafc);
+      this.fillLight.intensity = 0.55;
+      this.rimLight.color.setHex(0xffffff);
+      this.rimLight.intensity = 0.35;
+      this.shadowFloorMat.opacity = 0.14;
+      this.gridLight.visible = true;
+      this.gridDark.visible = false;
+    } else {
+      this.scene.background = new THREE.Color(0x111520);
+      this.scene.fog = new THREE.Fog(0x111520, 9, 22);
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.06;
+      this.hemiLight.color.setHex(0xf8fbff);
+      this.hemiLight.groundColor.setHex(0x283044);
+      this.hemiLight.intensity = 0.95;
+      this.keyLight.color.setHex(0xfff7ee);
+      this.keyLight.intensity = 1.85;
+      this.fillLight.color.setHex(0xdbeafe);
+      this.fillLight.intensity = 0.8;
+      this.rimLight.color.setHex(0x93c5fd);
+      this.rimLight.intensity = 1.05;
+      this.shadowFloorMat.opacity = 0.32;
+      this.gridLight.visible = false;
+      this.gridDark.visible = true;
+    }
+  }
 
   public setCursor(cursor: string): void {
     this.renderer.domElement.style.cursor = cursor;

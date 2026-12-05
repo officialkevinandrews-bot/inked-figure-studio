@@ -25,7 +25,18 @@ export interface CustomBaseModel {
 }
 
 export const BUILTIN_MODELS: BuiltinModel[] = [
-  { key: "builtin:xbot", name: "X Bot (demo)", url: "/models/xbot.glb", ext: "glb" },
+  {
+    key: "builtin:anime-male-base",
+    name: "Anime Male Base",
+    url: "/models/anime_male_base.fbx",
+    ext: "fbx",
+  },
+  {
+    key: "builtin:anime-female-base",
+    name: "Anime Female Base",
+    url: "/models/anime_female_base.fbx",
+    ext: "fbx",
+  },
   {
     key: "builtin:shonen-base",
     name: "Shonen Hero Base",
@@ -33,12 +44,22 @@ export const BUILTIN_MODELS: BuiltinModel[] = [
     fallbackUrl: shonen.url,
     ext: "fbx",
   },
+  { key: "builtin:xbot", name: "X Bot (demo)", url: "/models/xbot.glb", ext: "glb" },
 ];
 
 export const builtinModel = (key: string) => BUILTIN_MODELS.find((m) => m.key === key);
 export const isBuiltinModel = (key: string) => key.startsWith("builtin:") && !!builtinModel(key);
 
-export const SKIN_SWATCHES = ["#fff0e5", "#f9dcc8", "#f0c5a6", "#dfa57d", "#c6855c", "#9e613e", "#734229", "#4b2b1a"];
+export const SKIN_SWATCHES = [
+  "#fff0e5",
+  "#f9dcc8",
+  "#f0c5a6",
+  "#dfa57d",
+  "#c6855c",
+  "#9e613e",
+  "#734229",
+  "#4b2b1a",
+];
 
 const BASE_MODELS_KEY = "koma-base-models";
 
@@ -57,12 +78,19 @@ export function saveBaseModels(list: CustomBaseModel[]): boolean {
   return userLsSet(BASE_MODELS_KEY, JSON.stringify(list), "workspace");
 }
 
-export function upsertBaseModel(list: CustomBaseModel[], entry: CustomBaseModel): CustomBaseModel[] {
+export function upsertBaseModel(
+  list: CustomBaseModel[],
+  entry: CustomBaseModel,
+): CustomBaseModel[] {
   const without = list.filter((m) => m.key !== entry.key);
   return [entry, ...without];
 }
 
-export function renameBaseModel(list: CustomBaseModel[], key: string, name: string): CustomBaseModel[] {
+export function renameBaseModel(
+  list: CustomBaseModel[],
+  key: string,
+  name: string,
+): CustomBaseModel[] {
   const clean = name.trim();
   if (!clean) return list;
   return list.map((m) => (m.key === key ? { ...m, name: clean } : m));
@@ -110,8 +138,10 @@ export function uploadedBodies(
   return [...seen].map(([key, name]) => ({ key, name }));
 }
 
-const SKIN_POSITIVE_RE = /(skin|body|face|head|flesh|surface|torso|limb|arm|leg|hand|foot|neck|ear|nose|human|ch\d+)/i;
-const SKIN_EXCLUDE_RE = /(joint|eye|iris|pupil|cornea|sclera|lash|brow|teeth|tooth|tongue|mouth_in|hair|wig|cloth|shirt|coat|jacket|top|pant|jean|short|skirt|dress|shoe|boot|sneaker|sock|glove|belt|armor|metal|weapon|sword|hat|cap|glasses|glass|strap|button|zipper|outline)/i;
+const SKIN_POSITIVE_RE =
+  /(skin|body|face|head|flesh|surface|torso|limb|arm|leg|hand|foot|neck|ear|nose|human|ch\d+)/i;
+const SKIN_EXCLUDE_RE =
+  /(joint|eye|iris|pupil|cornea|sclera|lash|brow|teeth|tooth|tongue|mouth_in|hair|wig|cloth|shirt|coat|jacket|top|pant|jean|short|skirt|dress|shoe|boot|sneaker|sock|glove|belt|armor|metal|weapon|sword|hat|cap|glasses|glass|strap|button|zipper|outline)/i;
 
 /** Returns distinct material (or fallback mesh) identifiers on a 3D character root. */
 export function collectMaterialNames(root: THREE.Object3D): string[] {
@@ -129,7 +159,11 @@ export function collectMaterialNames(root: THREE.Object3D): string[] {
 }
 
 /** Auto-detects which materials on a base model represent bare body/skin so eyes/hair/cloth aren't tinted accidentally. */
-export function detectSkinMaterials(root: THREE.Object3D): { all: string[]; targets: string[]; isSingleMaterial: boolean } {
+export function detectSkinMaterials(root: THREE.Object3D): {
+  all: string[];
+  targets: string[];
+  isSingleMaterial: boolean;
+} {
   const all = collectMaterialNames(root);
   if (all.length <= 1) {
     return { all, targets: all, isSingleMaterial: true };
@@ -156,7 +190,9 @@ export function shouldTintMaterial(
   }
   if (allMaterialNames.length <= 1) return true;
   if (SKIN_POSITIVE_RE.test(matIdentifier) && !SKIN_EXCLUDE_RE.test(matIdentifier)) return true;
-  const anyPositive = allMaterialNames.some((n) => SKIN_POSITIVE_RE.test(n) && !SKIN_EXCLUDE_RE.test(n));
+  const anyPositive = allMaterialNames.some(
+    (n) => SKIN_POSITIVE_RE.test(n) && !SKIN_EXCLUDE_RE.test(n),
+  );
   if (anyPositive) return false;
   return !SKIN_EXCLUDE_RE.test(matIdentifier);
 }

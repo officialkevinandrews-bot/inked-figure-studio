@@ -96,6 +96,8 @@ const _worldDelta = new THREE.Quaternion();
 const _parentWorldQ = new THREE.Quaternion();
 const _parentInvQ = new THREE.Quaternion();
 const _localDelta = new THREE.Quaternion();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _raiseAxis = new THREE.Vector3();
 
 function addBoneEulerOffset(
   rigCtrl: RigAndMorphController,
@@ -146,6 +148,45 @@ function aimBoneTowardWorldDirection(
 }
 
 /**
+ * Raises or lowers an upper arm smoothly in world space around the meridian orthogonal
+ * to the shoulder-to-elbow vector and world-up, preserving child forearm/hand bend angles.
+ */
+function applyShoulderRaise(
+  rigCtrl: RigAndMorphController,
+  armCanonical: "LeftArm" | "RightArm",
+  foreArmCanonical: "LeftForeArm" | "RightForeArm",
+  isLeft: boolean,
+  angleDeg: number,
+): void {
+  if (Math.abs(angleDeg) < 0.01) return;
+  const entry = rigCtrl.bonesByCanonical.get(armCanonical);
+  const child = rigCtrl.bonesByCanonical.get(foreArmCanonical);
+  if (!entry || !child || !entry.bone.parent) return;
+
+  entry.bone.parent.updateWorldMatrix(true, true);
+  entry.bone.getWorldPosition(_pA);
+  child.bone.getWorldPosition(_pB);
+  _curDir.subVectors(_pB, _pA);
+  if (_curDir.lengthSq() < 1e-8) return;
+  _curDir.normalize();
+
+  _raiseAxis.crossVectors(_curDir, _worldUp);
+  if (_raiseAxis.lengthSq() < 0.01) {
+    _raiseAxis.set(0, 0, isLeft ? 1 : -1);
+  } else {
+    _raiseAxis.normalize();
+  }
+
+  _worldDelta.setFromAxisAngle(_raiseAxis, angleDeg * DEG2RAD);
+  entry.bone.parent.getWorldQuaternion(_parentWorldQ);
+  _parentInvQ.copy(_parentWorldQ).invert();
+  _localDelta.copy(_parentInvQ).multiply(_worldDelta).multiply(_parentWorldQ);
+
+  entry.bone.quaternion.premultiply(_localDelta);
+  entry.bone.updateWorldMatrix(true, true);
+}
+
+/**
  * Evaluates Mixamo-safe base pose, animated idle/wave cycle, manual joint sliders,
  * and optional subtle camera look-at without overwriting body slider bone scales/positions.
  */
@@ -165,21 +206,11 @@ export function evaluatePoseAndAnimation(
   const sway = Math.sin(t * 1.05);
   const j = state.jointAdjustments;
 
-  // Compute shoulder raise arc modifiers from sliders (+ raises arm upward along world Y)
-  const lRaiseFrac = THREE.MathUtils.clamp(j.leftShoulderRaiseDeg / 55, -0.5, 1.0);
-  const rRaiseFrac = THREE.MathUtils.clamp(j.rightShoulderRaiseDeg / 55, -0.5, 1.0);
-
   // 2. Apply torso, leg & world-aimed arm pose presets.
   switch (state.posePreset) {
     case "t-pose":
       if (state.playing) {
         addBoneEulerOffset(rigCtrl, "Spine2", breathe * 1.1, 0, 0);
-      }
-      if (Math.abs(lRaiseFrac) > 0.01) {
-        aimBoneTowardWorldDirection(rigCtrl, "LeftArm", "LeftForeArm", 1, lRaiseFrac, 0.04);
-      }
-      if (Math.abs(rRaiseFrac) > 0.01) {
-        aimBoneTowardWorldDirection(rigCtrl, "RightArm", "RightForeArm", -1, rRaiseFrac, 0.04);
       }
       break;
 
@@ -189,7 +220,7 @@ export function evaluatePoseAndAnimation(
         "LeftArm",
         "LeftForeArm",
         0.34,
-        -0.94 + lRaiseFrac * 0.85 + breathe * 0.02,
+        -0.94 + breathe * 0.02,
         0.04,
       );
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.24, -0.95, 0.14);
@@ -198,7 +229,7 @@ export function evaluatePoseAndAnimation(
         "RightArm",
         "RightForeArm",
         -0.34,
-        -0.94 + rRaiseFrac * 0.85 + breathe * 0.02,
+        -0.94 + breathe * 0.02,
         0.04,
       );
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", -0.24, -0.95, 0.14);
@@ -214,7 +245,7 @@ export function evaluatePoseAndAnimation(
         "LeftArm",
         "LeftForeArm",
         0.28,
-        -0.95 + lRaiseFrac * 0.85 + breathe * 0.03,
+        -0.95 + breathe * 0.03,
         0.06,
       );
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.18, -0.93, 0.24);
@@ -223,7 +254,7 @@ export function evaluatePoseAndAnimation(
         "RightArm",
         "RightForeArm",
         -0.28,
-        -0.95 + rRaiseFrac * 0.85 + breathe * 0.03,
+        -0.95 + breathe * 0.03,
         0.06,
       );
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", -0.18, -0.93, 0.24);
@@ -236,23 +267,9 @@ export function evaluatePoseAndAnimation(
       addBoneEulerOffset(rigCtrl, "Head", 1, -4, -2);
       aimBoneTowardWorldDirection(rigCtrl, "LeftUpLeg", "LeftLeg", 0.14, -0.98, 0.08);
       aimBoneTowardWorldDirection(rigCtrl, "RightUpLeg", "RightLeg", -0.16, -0.98, -0.06);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "LeftArm",
-        "LeftForeArm",
-        0.38,
-        -0.91 + lRaiseFrac * 0.85,
-        0.08,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "LeftArm", "LeftForeArm", 0.38, -0.91, 0.08);
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.22, -0.82, 0.42);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "RightArm",
-        "RightForeArm",
-        -0.38,
-        -0.91 + rRaiseFrac * 0.85,
-        -0.06,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "RightArm", "RightForeArm", -0.38, -0.91, -0.06);
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", -0.24, -0.86, 0.34);
       break;
 
@@ -266,23 +283,9 @@ export function evaluatePoseAndAnimation(
       aimBoneTowardWorldDirection(rigCtrl, "LeftLeg", "LeftFoot", 0.12, -0.94, -0.28);
       aimBoneTowardWorldDirection(rigCtrl, "RightUpLeg", "RightLeg", -0.24, -0.91, -0.26);
       aimBoneTowardWorldDirection(rigCtrl, "RightLeg", "RightFoot", -0.14, -0.91, -0.35);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "LeftArm",
-        "LeftForeArm",
-        0.36,
-        -0.78 + lRaiseFrac * 0.75,
-        0.48,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "LeftArm", "LeftForeArm", 0.36, -0.78, 0.48);
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.12, 0.38, 0.91);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "RightArm",
-        "RightForeArm",
-        -0.44,
-        -0.8 + rRaiseFrac * 0.75,
-        0.34,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "RightArm", "RightForeArm", -0.44, -0.8, 0.34);
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", -0.16, 0.22, 0.96);
       break;
 
@@ -291,23 +294,9 @@ export function evaluatePoseAndAnimation(
       addBoneEulerOffset(rigCtrl, "Hips", 0, 6, 0);
       addBoneEulerOffset(rigCtrl, "Spine2", -2 + breathe * 1.4, -4, 0);
       addBoneEulerOffset(rigCtrl, "Head", -2, -5, -4);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "LeftArm",
-        "LeftForeArm",
-        0.32,
-        -0.94 + lRaiseFrac * 0.85,
-        0.06,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "LeftArm", "LeftForeArm", 0.32, -0.94, 0.06);
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.2, -0.94, 0.18);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "RightArm",
-        "RightForeArm",
-        -0.84,
-        0.48 + rRaiseFrac * 0.35,
-        0.22,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "RightArm", "RightForeArm", -0.84, 0.48, 0.22);
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", -0.15 + waveOsc, 0.95, 0.2);
       break;
     }
@@ -319,26 +308,16 @@ export function evaluatePoseAndAnimation(
       addBoneEulerOffset(rigCtrl, "Head", 2, 4, 4);
       aimBoneTowardWorldDirection(rigCtrl, "LeftUpLeg", "LeftLeg", 0.08, -0.99, 0.04);
       aimBoneTowardWorldDirection(rigCtrl, "RightUpLeg", "RightLeg", -0.18, -0.97, 0.08);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "LeftArm",
-        "LeftForeArm",
-        0.32,
-        -0.94 + lRaiseFrac * 0.85,
-        0.06,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "LeftArm", "LeftForeArm", 0.32, -0.94, 0.06);
       aimBoneTowardWorldDirection(rigCtrl, "LeftForeArm", "LeftHand", 0.22, -0.94, 0.16);
-      aimBoneTowardWorldDirection(
-        rigCtrl,
-        "RightArm",
-        "RightForeArm",
-        -0.66,
-        -0.74 + rRaiseFrac * 0.65,
-        0.04,
-      );
+      aimBoneTowardWorldDirection(rigCtrl, "RightArm", "RightForeArm", -0.66, -0.74, 0.04);
       aimBoneTowardWorldDirection(rigCtrl, "RightForeArm", "RightHand", 0.56, -0.78, 0.24);
       break;
   }
+
+  // 2b. Apply smooth world-elevation shoulder raise adjustments uniformly across all presets.
+  applyShoulderRaise(rigCtrl, "LeftArm", "LeftForeArm", true, j.leftShoulderRaiseDeg);
+  applyShoulderRaise(rigCtrl, "RightArm", "RightForeArm", false, j.rightShoulderRaiseDeg);
 
   // 3. Apply explicit torso lean manual slider.
   if (Math.abs(j.spineLeanDeg) > 0.01) {

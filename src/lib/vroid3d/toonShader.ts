@@ -2,9 +2,11 @@ import * as THREE from "three";
 
 export type ShaderRenderMode = "studio" | "toon";
 export type CelBandCount = 2 | 3 | 4;
+export type StageThemeId = "bright-anime" | "studio-dark";
 
 export interface RenderingSettings {
   shaderMode: ShaderRenderMode;
+  stageTheme: StageThemeId;
   celBands: CelBandCount;
   shadowColor: string;
   shadowStrength: number;
@@ -14,19 +16,38 @@ export interface RenderingSettings {
   outlineEnabled: boolean;
   outlineWidth: number;
   outlineColor: string;
+  /** Pixiv MToon body shading threshold shift (-0.5..0.5, default 0.05). */
+  shadingShift: number;
+  /** Pixiv MToon front-face shading threshold boost (-0.2..0.95, default 0.70 — keeps anime face flat & bright). */
+  faceShadingShift: number;
+  /** MToon transition sharpness (0.1..1.0, default 0.92). */
+  shadingToony: number;
+  /** GI ambient equalization factor flattening harsh dark bounce (0..1, default 0.88). */
+  giEqualization: number;
 }
 
+/**
+ * Calibrated directly against Pixiv VRoid Studio 2.x MToon parameters (`BaseModel.vrm`):
+ * - `faceShadingShift: 0.70` keeps the anime face evenly lit without 3D nose/cheek shadows.
+ * - Warm coral-peach shadow tint (`#e8a5b0`) replaces murky grey/purple shadows.
+ * - Ultra-fine `1.1mm` warm espresso ink (`#3a2220`) gives crisp manga illustration lineweight.
+ */
 export const DEFAULT_RENDERING_SETTINGS: RenderingSettings = {
-  shaderMode: "studio",
+  shaderMode: "toon",
+  stageTheme: "bright-anime",
   celBands: 3,
-  shadowColor: "#463f66",
-  shadowStrength: 0.35,
-  rimColor: "#c4e4ff",
-  rimIntensity: 0.55,
-  specularBoost: 0.25,
+  shadowColor: "#e29ca8",
+  shadowStrength: 0.44,
+  rimColor: "#ffffff",
+  rimIntensity: 0.14,
+  specularBoost: 0.18,
   outlineEnabled: true,
-  outlineWidth: 0.0028,
-  outlineColor: "#1b1724",
+  outlineWidth: 0.00095,
+  outlineColor: "#3a2220",
+  shadingShift: 0.05,
+  faceShadingShift: 0.7,
+  shadingToony: 0.92,
+  giEqualization: 0.88,
 };
 
 interface ToonUniformSet {
@@ -35,12 +56,18 @@ interface ToonUniformSet {
   uRimColor: { value: THREE.Color };
   uRimIntensity: { value: number };
   uSpecularBoost: { value: number };
+  uShadingShift: { value: number };
+  uFaceShadingShift: { value: number };
+  uShadingToony: { value: number };
+  uGiEqualization: { value: number };
 }
 
 interface OutlineEntry {
   source: THREE.Mesh;
   outline: THREE.Mesh;
   material: THREE.MeshBasicMaterial;
+  tintMixColor: THREE.Color | null;
+  tintMixStrength: number;
   uniforms: { uOutlineThickness: { value: number } };
 }
 
@@ -57,11 +84,11 @@ export function createCelGradientTexture(bands: CelBandCount): THREE.DataTexture
     const lum =
       width === 2
         ? i === 0
-          ? 122
+          ? 168
           : 255
         : width === 3
-          ? [105, 195, 255][i]
-          : [90, 155, 212, 255][i];
+          ? [150, 214, 255][i]
+          : [135, 185, 224, 255][i];
     data[i * 4 + 0] = lum;
     data[i * 4 + 1] = lum;
     data[i * 4 + 2] = lum;
@@ -78,6 +105,13 @@ export function createCelGradientTexture(bands: CelBandCount): THREE.DataTexture
   return tex;
 }
 
+function isNativeMToonMaterial(mat: THREE.Material | undefined | null): boolean {
+  if (!mat) return false;
+  return Boolean(
+    (mat as { isMToonMaterial?: boolean }).isMToonMaterial || mat.type === "MToonMaterial",
+  );
+}
+
 function isShaderCandidateMesh(obj: THREE.Object3D): obj is THREE.Mesh {
   if (!(obj instanceof THREE.Mesh)) return false;
   if (obj.userData?.noToonShader === true) return false;
@@ -91,8 +125,8 @@ function isShaderCandidateMesh(obj: THREE.Object3D): obj is THREE.Mesh {
 function isOutlineCandidateMesh(obj: THREE.Object3D): obj is THREE.Mesh {
   if (!isShaderCandidateMesh(obj)) return false;
   if (obj.userData?.noOutline === true) return false;
-  // Transparent face decals or additive ribbons don't outline cleanly with BackSide hull.
   const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+  if (isNativeMToonMaterial(mat)) return false;
   if (
     mat &&
     "transparent" in mat &&
@@ -106,9 +140,14 @@ function isOutlineCandidateMesh(obj: THREE.Object3D): obj is THREE.Mesh {
 
 function createPairedToonMaterial(
   sourceMat: THREE.Material,
+  hasFaceMaskAttr: boolean,
   settings: RenderingSettings,
   uniformPool: ToonUniformSet[],
-): THREE.MeshToonMaterial {
+): THREE.Material {
+  if (isNativeMToonMaterial(sourceMat)) {
+    return sourceMat;
+  }
+
   const std = sourceMat as THREE.MeshStandardMaterial;
   const toon = new THREE.MeshToonMaterial({
     color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
@@ -132,26 +171,55 @@ function createPairedToonMaterial(
     uRimColor: { value: new THREE.Color(settings.rimColor) },
     uRimIntensity: { value: settings.rimIntensity },
     uSpecularBoost: { value: settings.specularBoost },
+    uShadingShift: { value: settings.shadingShift },
+    uFaceShadingShift: { value: settings.faceShadingShift },
+    uShadingToony: { value: settings.shadingToony },
+    uGiEqualization: { value: settings.giEqualization },
   };
   uniformPool.push(uniforms);
 
-  toon.customProgramCacheKey = () => "vroid3d-anime-toon-v1";
+  toon.customProgramCacheKey = () =>
+    `vroid3d-anime-mtoon-v2-${hasFaceMaskAttr ? "facemask" : "std"}`;
   toon.onBeforeCompile = (shader) => {
     shader.uniforms.uShadowColor = uniforms.uShadowColor;
     shader.uniforms.uShadowStrength = uniforms.uShadowStrength;
     shader.uniforms.uRimColor = uniforms.uRimColor;
     shader.uniforms.uRimIntensity = uniforms.uRimIntensity;
     shader.uniforms.uSpecularBoost = uniforms.uSpecularBoost;
+    shader.uniforms.uShadingShift = uniforms.uShadingShift;
+    shader.uniforms.uFaceShadingShift = uniforms.uFaceShadingShift;
+    shader.uniforms.uShadingToony = uniforms.uShadingToony;
+    shader.uniforms.uGiEqualization = uniforms.uGiEqualization;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+${hasFaceMaskAttr ? "attribute float aFaceMask;" : ""}
+varying float vMtoonFaceMask;
+`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vMtoonFaceMask = ${hasFaceMaskAttr ? "clamp( aFaceMask, 0.0, 1.0 )" : "0.0"};
+`,
+      );
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
         `#include <common>
+varying float vMtoonFaceMask;
 uniform vec3 uShadowColor;
 uniform float uShadowStrength;
 uniform vec3 uRimColor;
 uniform float uRimIntensity;
 uniform float uSpecularBoost;
+uniform float uShadingShift;
+uniform float uFaceShadingShift;
+uniform float uShadingToony;
+uniform float uGiEqualization;
 `,
       )
       .replace(
@@ -159,12 +227,24 @@ uniform float uSpecularBoost;
         `
 vec3 toonViewDir = normalize( vViewPosition );
 float toonNdotV = clamp( dot( normal, toonViewDir ), 0.0, 1.0 );
-float toonRim = smoothstep( 0.48, 0.88, 1.0 - toonNdotV ) * uRimIntensity;
+float toonRim = smoothstep( 0.56, 0.92, 1.0 - toonNdotV ) * uRimIntensity;
 float toonDiffLum = clamp( dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) ), 0.0, 1.0 );
-float toonShadowMask = smoothstep( 0.62, 0.18, toonDiffLum ) * uShadowStrength;
-outgoingLight = mix( outgoingLight, outgoingLight * uShadowColor + diffuseColor.rgb * uShadowColor * 0.32, toonShadowMask );
-float toonSpecBand = smoothstep( 0.86, 0.94, toonDiffLum ) * uSpecularBoost * 0.45;
-outgoingLight += uRimColor * toonRim * ( 0.35 + 0.65 * toonDiffLum ) + vec3( toonSpecBand );
+
+// MToon-style shift: boosts front-face lighting threshold (+0.70) to erase harsh 3D cheek/nose shadows
+float activeShift = mix( uShadingShift, uFaceShadingShift, vMtoonFaceMask );
+float shiftedLum = clamp( toonDiffLum + activeShift, 0.0, 1.0 );
+float halfSoft = mix( 0.42, 0.04, clamp( uShadingToony, 0.0, 1.0 ) );
+float litBand = smoothstep( 0.5 - halfSoft, 0.5 + halfSoft, shiftedLum );
+
+// Flatten muddy ambient contrast via GI equalization + warm coral/peach anime shadow tint
+vec3 giFlatBase = mix( outgoingLight, diffuseColor.rgb * 0.96 + totalEmissiveRadiance, uGiEqualization * 0.65 );
+vec3 warmShade = diffuseColor.rgb * uShadowColor;
+vec3 shadedTone = mix( giFlatBase, warmShade, uShadowStrength * 0.72 );
+outgoingLight = mix( shadedTone, giFlatBase, litBand );
+
+// Keep hair/cloth specular sharp without shiny plastic plastic-doll glow
+float toonSpecBand = smoothstep( 0.88, 0.95, toonDiffLum ) * uSpecularBoost * 0.36;
+outgoingLight += uRimColor * toonRim * ( 0.35 + 0.65 * litBand ) + vec3( toonSpecBand );
 #include <opaque_fragment>`,
       );
   };
@@ -174,11 +254,11 @@ outgoingLight += uRimColor * toonRim * ( 0.35 + 0.65 * toonDiffLum ) + vec3( too
 }
 
 function createOutlineMaterial(
-  settings: RenderingSettings,
+  outlineColor: THREE.Color,
   uniforms: { uOutlineThickness: { value: number } },
 ): THREE.MeshBasicMaterial {
   const mat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(settings.outlineColor),
+    color: outlineColor.clone(),
     side: THREE.BackSide,
     depthWrite: true,
     toneMapped: false,
@@ -328,6 +408,10 @@ export class ToonShaderController {
       u.uRimColor.value.set(settings.rimColor);
       u.uRimIntensity.value = settings.rimIntensity;
       u.uSpecularBoost.value = settings.specularBoost;
+      u.uShadingShift.value = settings.shadingShift;
+      u.uFaceShadingShift.value = settings.faceShadingShift;
+      u.uShadingToony.value = settings.shadingToony;
+      u.uGiEqualization.value = settings.giEqualization;
     }
 
     if (bandsChanged) {
@@ -344,7 +428,11 @@ export class ToonShaderController {
 
     const outlineCol = new THREE.Color(settings.outlineColor);
     for (const entry of this.outlines.values()) {
-      entry.material.color.copy(outlineCol);
+      if (entry.tintMixColor) {
+        entry.material.color.copy(outlineCol).lerp(entry.tintMixColor, entry.tintMixStrength);
+      } else {
+        entry.material.color.copy(outlineCol);
+      }
     }
 
     const wantOutlines =
@@ -362,6 +450,7 @@ export class ToonShaderController {
       for (let i = 0; i < Math.min(origArr.length, toonArr.length); i++) {
         const s = origArr[i] as THREE.MeshStandardMaterial;
         const t = toonArr[i] as THREE.MeshToonMaterial;
+        if (isNativeMToonMaterial(s) || t === (s as unknown as THREE.Material)) continue;
         if (s.color && t.color) t.color.copy(s.color);
         if (t.map !== (s.map ?? null)) {
           t.map = s.map ?? null;
@@ -431,12 +520,15 @@ export class ToonShaderController {
     }
 
     if (settings.shaderMode === "toon") {
+      const hasFaceMaskAttr = Boolean(mesh.geometry?.attributes?.aFaceMask);
       let toonMat = this.toonMaterials.get(mesh);
       if (!toonMat) {
         const orig = this.originalMaterials.get(mesh)!;
         toonMat = Array.isArray(orig)
-          ? orig.map((m) => createPairedToonMaterial(m, settings, this.uniformPool))
-          : createPairedToonMaterial(orig, settings, this.uniformPool);
+          ? orig.map((m) =>
+              createPairedToonMaterial(m, hasFaceMaskAttr, settings, this.uniformPool),
+            )
+          : createPairedToonMaterial(orig, hasFaceMaskAttr, settings, this.uniformPool);
         this.toonMaterials.set(mesh, toonMat);
       }
       mesh.material = toonMat;
@@ -455,8 +547,27 @@ export class ToonShaderController {
       return;
     }
 
+    const baseOutline = new THREE.Color(settings.outlineColor);
+    const srcMat = (Array.isArray(source.material) ? source.material[0] : source.material) as
+      THREE.MeshStandardMaterial | undefined;
+    const isFaceSkinMesh = Boolean(source.geometry?.attributes?.aFaceMask);
+    let tintMixColor: THREE.Color | null = null;
+    let tintMixStrength = 0.25;
+    if (isFaceSkinMesh) {
+      tintMixColor = new THREE.Color("#8a574b");
+      tintMixStrength = 0.42;
+    } else if (
+      srcMat?.color &&
+      (srcMat.color.r < 0.94 || srcMat.color.g < 0.94 || srcMat.color.b < 0.94)
+    ) {
+      tintMixColor = srcMat.color.clone();
+    }
+    const resolvedCol = tintMixColor
+      ? baseOutline.clone().lerp(tintMixColor, tintMixStrength)
+      : baseOutline;
+
     const uniforms = { uOutlineThickness: { value: settings.outlineWidth } };
-    const mat = createOutlineMaterial(settings, uniforms);
+    const mat = createOutlineMaterial(resolvedCol, uniforms);
     let outline: THREE.Mesh;
     if (source instanceof THREE.SkinnedMesh) {
       const sk = new THREE.SkinnedMesh(source.geometry, mat);
@@ -476,7 +587,14 @@ export class ToonShaderController {
     outline.userData = { isOutlineMesh: true, noToonShader: true, noOutline: true };
 
     this.outlineGroup.add(outline);
-    this.outlines.set(source, { source, outline, material: mat, uniforms });
+    this.outlines.set(source, {
+      source,
+      outline,
+      material: mat,
+      tintMixColor,
+      tintMixStrength,
+      uniforms,
+    });
   }
 
   private removeOutlineForMesh(source: THREE.Mesh): void {
@@ -490,8 +608,12 @@ export class ToonShaderController {
   private disposeToonForMesh(mesh: THREE.Mesh): void {
     const toon = this.toonMaterials.get(mesh);
     if (!toon) return;
+    const orig = this.originalMaterials.get(mesh);
     const list = Array.isArray(toon) ? toon : [toon];
-    for (const m of list) m.dispose();
+    const origList = orig ? (Array.isArray(orig) ? orig : [orig]) : [];
+    for (const m of list) {
+      if (!origList.includes(m)) m.dispose();
+    }
     this.toonMaterials.delete(mesh);
   }
 

@@ -910,6 +910,36 @@ export function LookPoseLeftSidebar({
             </button>
           </div>
 
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold text-slate-400">Stage Lighting Theme</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="stage-theme-bright-anime"
+                onClick={() => onUpdateRendering({ stageTheme: "bright-anime" })}
+                className={`rounded-md border py-1 text-[11px] font-semibold transition-colors ${
+                  rendering.stageTheme === "bright-anime"
+                    ? "border-amber-300 bg-amber-400/20 text-amber-100"
+                    : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white"
+                }`}
+              >
+                Bright Anime
+              </button>
+              <button
+                type="button"
+                data-testid="stage-theme-studio-dark"
+                onClick={() => onUpdateRendering({ stageTheme: "studio-dark" })}
+                className={`rounded-md border py-1 text-[11px] font-semibold transition-colors ${
+                  rendering.stageTheme === "studio-dark"
+                    ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
+                    : "border-slate-800 bg-[#141926] text-slate-400 hover:text-white"
+                }`}
+              >
+                Dark Studio
+              </button>
+            </div>
+          </div>
+
           {rendering.shaderMode === "toon" && (
             <>
               <div className="space-y-1">
@@ -931,6 +961,36 @@ export function LookPoseLeftSidebar({
                   ))}
                 </div>
               </div>
+
+              <P3Slider
+                label="Face Shadow Shift"
+                value={rendering.faceShadingShift}
+                min={0}
+                max={1}
+                step={0.02}
+                accentClass="accent-amber-400"
+                onChange={(v) => onUpdateRendering({ faceShadingShift: v })}
+              />
+
+              <P3Slider
+                label="Body Shadow Shift"
+                value={rendering.shadingShift}
+                min={-0.5}
+                max={0.5}
+                step={0.02}
+                accentClass="accent-amber-400"
+                onChange={(v) => onUpdateRendering({ shadingShift: v })}
+              />
+
+              <P3Slider
+                label="Toony Crispness"
+                value={rendering.shadingToony}
+                min={0.1}
+                max={1}
+                step={0.02}
+                accentClass="accent-amber-400"
+                onChange={(v) => onUpdateRendering({ shadingToony: v })}
+              />
 
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1 text-[10px] text-slate-400">
