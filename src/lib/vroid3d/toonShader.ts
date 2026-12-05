@@ -440,26 +440,33 @@ export class ToonShaderController {
     this.outlineGroup.visible = wantOutlines;
   }
 
-  /** Synchronizes paired toon textures/colors from source studio materials (after decal redraw or skin tint). */
+  /** Synchronizes paired toon textures/colors from source studio materials (after decal redraw, hair color, or skin tint). */
   syncMaterialTexturesFromSource(): void {
-    for (const [mesh, orig] of this.originalMaterials.entries()) {
-      const toon = this.toonMaterials.get(mesh);
-      if (!toon) continue;
-      const origArr = Array.isArray(orig) ? orig : [orig];
-      const toonArr = Array.isArray(toon) ? toon : [toon];
-      for (let i = 0; i < Math.min(origArr.length, toonArr.length); i++) {
-        const s = origArr[i] as THREE.MeshStandardMaterial;
-        const t = toonArr[i] as THREE.MeshToonMaterial;
-        if (isNativeMToonMaterial(s) || t === (s as unknown as THREE.Material)) continue;
-        if (s.color && t.color) t.color.copy(s.color);
-        if (t.map !== (s.map ?? null)) {
-          t.map = s.map ?? null;
-          t.needsUpdate = true;
-        }
-        if (s.emissive && t.emissive) t.emissive.copy(s.emissive);
-        t.emissiveIntensity = typeof s.emissiveIntensity === "number" ? s.emissiveIntensity : 1;
-        t.opacity = typeof s.opacity === "number" ? s.opacity : t.opacity;
+    for (const mesh of this.originalMaterials.keys()) {
+      this.syncMeshToonFromSource(mesh);
+    }
+  }
+
+  private syncMeshToonFromSource(mesh: THREE.Mesh): void {
+    const orig = this.originalMaterials.get(mesh);
+    const toon = this.toonMaterials.get(mesh);
+    if (!orig || !toon) return;
+    const origArr = Array.isArray(orig) ? orig : [orig];
+    const toonArr = Array.isArray(toon) ? toon : [toon];
+    for (let i = 0; i < Math.min(origArr.length, toonArr.length); i++) {
+      const s = origArr[i] as THREE.MeshStandardMaterial;
+      const t = toonArr[i] as THREE.MeshToonMaterial;
+      if (isNativeMToonMaterial(s) || t === (s as unknown as THREE.Material)) continue;
+      if (s.color && t.color) t.color.copy(s.color);
+      if (t.map !== (s.map ?? null)) {
+        t.map = s.map ?? null;
+        t.needsUpdate = true;
       }
+      if (s.emissive && t.emissive) t.emissive.copy(s.emissive);
+      t.emissiveIntensity = typeof s.emissiveIntensity === "number" ? s.emissiveIntensity : 1;
+      t.opacity = typeof s.opacity === "number" ? s.opacity : t.opacity;
+      if (typeof s.transparent === "boolean") t.transparent = s.transparent;
+      if (typeof s.depthWrite === "boolean") t.depthWrite = s.depthWrite;
     }
   }
 
@@ -531,6 +538,7 @@ export class ToonShaderController {
           : createPairedToonMaterial(orig, hasFaceMaskAttr, settings, this.uniformPool);
         this.toonMaterials.set(mesh, toonMat);
       }
+      this.syncMeshToonFromSource(mesh);
       mesh.material = toonMat;
     } else {
       const orig = this.originalMaterials.get(mesh);

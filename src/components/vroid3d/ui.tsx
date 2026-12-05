@@ -128,6 +128,7 @@ import {
   type HairPhysicsChainTarget,
 } from "@/lib/vroid3d/hairPhysics";
 import {
+  applyHairPartPreset,
   applyHairPresetToState,
   BUILTIN_HAIR_PRESETS,
   cloneHairProjectState,
@@ -138,6 +139,7 @@ import {
   parseHairPresetJson,
   renameSavedHairPreset,
   saveHairPresets,
+  type HairPartPreset,
   type HairProjectState,
   type HairShapePreset,
 } from "@/lib/vroid3d/hairPresets";
@@ -379,7 +381,7 @@ export function Character3DStudio({
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceSectionMode>("face");
   const [customModels, setCustomModels] = useState<CustomBaseModel[]>(() => loadBaseModels());
   const [leftTab, setLeftTab] = useState<LeftTab>("decals");
-  const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("groups");
+  const [hairLeftTab, setHairLeftTab] = useState<HairLeftTab>("presets");
   const [hairRightTab, setHairRightTab] = useState<HairRightTab>("shape");
   const [interactionMode, setInteractionMode] = useState<ViewportInteractionMode>("orbit");
   const [selectedDecalId, setSelectedDecalId] = useState<string>("decal-eyes");
@@ -640,6 +642,7 @@ export function Character3DStudio({
     });
     hairMat.setOnImageLoaded(() => {
       hairMat.updateCalibration(projectRef.current.hair.calibration);
+      toonCtrlRef.current?.syncMaterialTexturesFromSource();
     });
 
     const strandsGroup = new THREE.Group();
@@ -1656,6 +1659,7 @@ export function Character3DStudio({
   // 8. Phase 2: Sync Hair Material Textures + Color Calibration
   useEffect(() => {
     hairMatCtrlRef.current?.updateCalibration(project.hair.calibration);
+    toonCtrlRef.current?.syncMaterialTexturesFromSource();
   }, [project.hair.calibration, modelVersion]);
 
   // 9. Phase 2: Sync Hair Interaction Mode cleanly with OrbitControls
@@ -2575,6 +2579,12 @@ export function Character3DStudio({
     handleUpdateHair(() => applyHairPresetToState(preset, projectRef.current.hair.physics), true);
   };
 
+  const handleApplyHairPartPreset = (group: HairGroupId, part: HairPartPreset) => {
+    setSelectedStrandId(null);
+    setClickedProcStrand(null);
+    handleUpdateHair((prev) => applyHairPartPreset(prev, group, part), true);
+  };
+
   const handleSaveUserHairPreset = (name: string) => {
     const entry = createUserPresetFromState(name, project.hair);
     const next = [entry, ...userHairPresets];
@@ -3303,6 +3313,7 @@ export function Character3DStudio({
             onClearEditableStrands={handleClearEditableStrands}
             allPresets={allHairPresets}
             onApplyPreset={handleApplyHairPreset}
+            onApplyPartPreset={handleApplyHairPartPreset}
             onSaveUserPreset={handleSaveUserHairPreset}
             onRenameUserPreset={handleRenameUserHairPreset}
             onDeleteUserPreset={handleDeleteUserHairPreset}

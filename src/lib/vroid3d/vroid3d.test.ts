@@ -47,15 +47,24 @@ import {
   smoothStrandPoints,
   type HairCrossSection,
 } from "./hairSplineEngine";
-import { hslToRgb, parseHexToRgb, rgbToHexString, rgbToHsl } from "./hairMaterials";
+import {
+  ANIME_HAIR_COLOR_PRESETS,
+  DEFAULT_HAIR_CALIBRATION,
+  hslToRgb,
+  parseHexToRgb,
+  rgbToHexString,
+  rgbToHsl,
+} from "./hairMaterials";
 import { computeHeadTestRotation, DEFAULT_HAIR_PHYSICS, HairPhysicsSimulator } from "./hairPhysics";
 import {
+  applyHairPartPreset,
   applyHairPresetToState,
   BUILTIN_HAIR_PRESETS,
   cloneHairProjectState,
   createUserPresetFromState,
   deleteSavedHairPreset,
   exportHairPresetJson,
+  HAIR_PART_PRESETS,
   parseHairPresetJson,
   renameSavedHairPreset,
 } from "./hairPresets";
@@ -710,8 +719,11 @@ describe("VRoid3D Phase 2 — hairPhysics", () => {
 });
 
 describe("VRoid3D Phase 2 — hairPresets", () => {
-  it("ships 5 valid built-in starter presets and supports save, rename, delete, and JSON import/export", () => {
-    expect(BUILTIN_HAIR_PRESETS).toHaveLength(5);
+  it("ships 8 valid built-in starter presets and supports save, rename, delete, and JSON import/export", () => {
+    expect(BUILTIN_HAIR_PRESETS).toHaveLength(8);
+    expect(BUILTIN_HAIR_PRESETS.map((p) => p.id)).toEqual(
+      expect.arrayContaining(["preset-twin-tails", "preset-high-ponytail", "preset-slicked-back"]),
+    );
     const state = applyHairPresetToState(BUILTIN_HAIR_PRESETS[2]!);
     expect(state.activePresetId).toBe("preset-wolf-cut");
 
@@ -748,6 +760,68 @@ describe("VRoid3D Phase 2 — hairPresets", () => {
 
     list = deleteSavedHairPreset(list, "preset-user-1");
     expect(list).toHaveLength(0);
+  });
+
+  it("ships 12 anime color swatches, swaps modular Mix & Match hair parts, and hydrates tip ombre defaults", () => {
+    expect(ANIME_HAIR_COLOR_PRESETS.length).toBeGreaterThanOrEqual(12);
+    for (const sw of ANIME_HAIR_COLOR_PRESETS) {
+      expect(sw.baseColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(sw.shadowRootColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(sw.highlightColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(sw.tipColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(sw.tipGradientStrength).toBeGreaterThanOrEqual(0);
+      expect(sw.tipGradientStrength).toBeLessThanOrEqual(1);
+    }
+
+    const baseState = applyHairPresetToState(BUILTIN_HAIR_PRESETS[0]!);
+    baseState.calibration = {
+      ...baseState.calibration,
+      baseColor: "#c9d4e8",
+      tipColor: "#5c6f94",
+      tipGradientStrength: 0.44,
+    };
+    const bangsGuide = baseState.guides.find((g) => g.group === "bangs")!;
+    const backGuide = baseState.guides.find((g) => g.group === "back")!;
+    baseState.excludedProceduralIds = [`proc-${bangsGuide.id}-0`, `proc-${backGuide.id}-1`];
+
+    const centerCurtains = HAIR_PART_PRESETS.bangs.find((p) => p.id === "bangs-center-curtains")!;
+    expect(centerCurtains).toBeDefined();
+
+    const swapped = applyHairPartPreset(baseState, "bangs", centerCurtains);
+    expect(swapped.activeGroup).toBe("bangs");
+    // Target group guide & procedural params patched, sibling groups untouched
+    const swappedBangs = swapped.guides.find((g) => g.group === "bangs")!;
+    expect(swappedBangs.azimuthStartDeg).toBe(centerCurtains.guidePatch.azimuthStartDeg);
+    expect(swappedBangs.azimuthEndDeg).toBe(centerCurtains.guidePatch.azimuthEndDeg);
+    expect(swapped.guides.filter((g) => g.group === "back")).toEqual(
+      baseState.guides.filter((g) => g.group === "back"),
+    );
+    expect(swapped.proceduralByGroup.bangs.strandCount).toBe(
+      centerCurtains.paramsPatch.strandCount,
+    );
+    expect(swapped.proceduralByGroup.bangs.width).toBe(centerCurtains.paramsPatch.width);
+    expect(swapped.proceduralByGroup.back).toEqual(baseState.proceduralByGroup.back);
+    // Exclusions cleared only for the swapped group, colors preserved
+    expect(swapped.excludedProceduralIds).toEqual([`proc-${backGuide.id}-1`]);
+    expect(swapped.calibration.baseColor).toBe("#c9d4e8");
+    expect(swapped.calibration.tipColor).toBe("#5c6f94");
+    expect(swapped.calibration.tipGradientStrength).toBe(0.44);
+
+    // Clone & legacy JSON hydration preserve/populate tipColor & tipGradientStrength
+    const cloned = cloneHairProjectState(swapped);
+    cloned.calibration.tipColor = "#00ffaa";
+    expect(swapped.calibration.tipColor).toBe("#5c6f94");
+
+    const legacyJsonObj = JSON.parse(exportHairPresetJson(BUILTIN_HAIR_PRESETS[0]!)) as {
+      calibration: Record<string, unknown>;
+    };
+    delete legacyJsonObj.calibration.tipColor;
+    delete legacyJsonObj.calibration.tipGradientStrength;
+    const hydrated = parseHairPresetJson(JSON.stringify(legacyJsonObj));
+    expect(hydrated.calibration.tipColor).toBe(DEFAULT_HAIR_CALIBRATION.tipColor);
+    expect(hydrated.calibration.tipGradientStrength).toBe(
+      DEFAULT_HAIR_CALIBRATION.tipGradientStrength,
+    );
   });
 });
 

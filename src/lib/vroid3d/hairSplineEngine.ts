@@ -162,13 +162,12 @@ const _radialOut = new THREE.Vector3();
 const _posOut = new THREE.Vector3();
 const _rotQuat = new THREE.Quaternion();
 
-/** Computes smooth root-to-tip width & thickness envelope tapering cleanly to a sharp tip point. */
+/** Computes smooth root-to-tip width & thickness envelope staying lush over crown/forehead before crisp V-tips. */
 function computeTaperScale(t: number, taper: number): { wMul: number; dMul: number } {
-  // Keep strand body full across the upper forehead/crown (t <= 0.35), then taper sharply to a clean anime tip
-  const rootBlend = t < 0.16 ? 1.12 - (t / 0.16) * 0.12 : 1.0;
-  const tipT = Math.max(0, (t - 0.35) / 0.65);
-  const wMul = Math.max(0.0, rootBlend * Math.pow(1 - tipT, 0.72 + taper * 0.78));
-  const dMul = Math.max(0.0, Math.pow(1 - Math.max(0, (t - 0.25) / 0.75), 0.7 + taper * 0.65));
+  const rootBlend = t < 0.18 ? 1.2 - (t / 0.18) * 0.14 : 1.06;
+  const tipT = Math.max(0, (t - 0.5) / 0.5);
+  const wMul = Math.max(0.0, rootBlend * Math.pow(1 - tipT, 0.62 + taper * 0.68));
+  const dMul = Math.max(0.0, Math.pow(1 - Math.max(0, (t - 0.32) / 0.68), 0.68 + taper * 0.62));
   return { wMul, dMul };
 }
 
@@ -383,8 +382,8 @@ export function generateProceduralStrandsForGuide(
 
     // Advance PRNG deterministically BEFORE exclusion check so popped-out locks never shift siblings
     const isOuterTier = s % 2 === 1 && count > 2 && guide.group !== "ahoge";
-    const lenJitter = isOuterTier ? 0.86 + rand() * 0.26 : 0.82 + rand() * 0.2;
-    const widthJitter = isOuterTier ? 0.72 + rand() * 0.34 : 0.94 + rand() * 0.24;
+    const lenJitter = isOuterTier ? 0.86 + rand() * 0.26 : 0.88 + rand() * 0.18;
+    const widthJitter = isOuterTier ? 0.78 + rand() * 0.28 : 1.12 + rand() * 0.22;
     const wavePhase = rand() * Math.PI * 2;
     const layerJitter = (rand() - 0.5) * 0.016;
     const twistJitter = (rand() - 0.5) * 14;
@@ -394,7 +393,7 @@ export function generateProceduralStrandsForGuide(
       continue;
     }
 
-    const layerRadialLift = (isOuterTier ? 0.036 : -0.008) + layerJitter;
+    const layerRadialLift = (isOuterTier ? 0.04 : 0.014) + layerJitter;
     const fanDir = (uFrac - 0.5) * 2; // -1..+1 lateral crown-part radiation
 
     const ptCount = 7;
@@ -444,7 +443,7 @@ export function generateProceduralStrandsForGuide(
       }
 
       if (guide.group !== "ahoge") {
-        projectPointOutsideScalp(p, ellipsoid, Math.max(0.025, guide.radialOffset * 0.58), p);
+        projectPointOutsideScalp(p, ellipsoid, Math.max(0.052, guide.radialOffset * 0.78), p);
       }
 
       pts.push([Number(p.x.toFixed(4)), Number(p.y.toFixed(4)), Number(p.z.toFixed(4))]);
@@ -458,7 +457,13 @@ export function generateProceduralStrandsForGuide(
       visible: true,
       mirrorX: guide.mirrorX,
       crossSection:
-        isOuterTier && params.crossSection === "crescent" ? "diamond" : params.crossSection,
+        guide.group === "ahoge"
+          ? params.crossSection
+          : isOuterTier
+            ? params.crossSection === "crescent" || params.crossSection === "flat"
+              ? "diamond"
+              : params.crossSection
+            : "crescent",
       width: Number((params.width * widthJitter).toFixed(4)),
       thickness: isOuterTier ? Number((params.thickness * 0.92).toFixed(4)) : params.thickness,
       taper: isOuterTier ? Math.min(1, params.taper + 0.04) : params.taper,

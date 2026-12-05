@@ -3,6 +3,8 @@ import {
   Activity,
   BookmarkPlus,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   Eye,
@@ -34,6 +36,8 @@ import {
   type SculptingCageConfig,
 } from "@/lib/vroid3d/hairGuides";
 import {
+  ANIME_HAIR_COLOR_PRESETS,
+  DEFAULT_HAIR_CALIBRATION,
   HAIR_BASE_TEXTURE_LABELS,
   HAIR_HIGHLIGHT_PRESET_LABELS,
   hslToRgb,
@@ -49,7 +53,12 @@ import {
   type HairPhysicsState,
   type HeadMotionTestMode,
 } from "@/lib/vroid3d/hairPhysics";
-import type { HairProjectState, HairShapePreset } from "@/lib/vroid3d/hairPresets";
+import {
+  HAIR_PART_PRESETS,
+  type HairPartPreset,
+  type HairProjectState,
+  type HairShapePreset,
+} from "@/lib/vroid3d/hairPresets";
 import type {
   HairCrossSection,
   HairStrandData,
@@ -122,6 +131,43 @@ const CROSS_SECTION_LABELS: { id: HairCrossSection; label: string }[] = [
   { id: "flat", label: "Flat" },
 ];
 
+/** Stylized inline SVG anime hairstyle silhouette glyph for Hairstyle Gallery cards. */
+function HairStyleGlyph({ presetId, color }: { presetId: string; color: string }) {
+  const fill = color || "#64748b";
+  let hairPath =
+    "M12 19 C12 9 20 5 24 5 C28 5 36 9 36 19 L34 28 L30 22 L28 30 L24 23 L20 30 L18 22 L14 28 Z";
+  if (presetId === "preset-curtain-part") {
+    hairPath =
+      "M10 30 C10 10 18 5 24 5 C30 5 38 10 38 30 L34 32 C32 22 28 16 24 14 C20 16 16 22 14 32 Z";
+  } else if (presetId === "preset-wolf-cut") {
+    hairPath =
+      "M9 36 L12 18 C13 9 19 5 24 5 C29 5 35 9 36 18 L39 36 L34 33 L32 24 L27 29 L24 21 L21 29 L16 24 L14 33 Z";
+  } else if (presetId === "preset-long-straight") {
+    hairPath =
+      "M11 41 L12 16 C13 8 19 5 24 5 C29 5 35 8 36 16 L37 41 L32 41 L31 23 L24 21 L17 23 L16 41 Z";
+  } else if (presetId === "preset-short-bob") {
+    hairPath =
+      "M11 31 C11 11 17 5 24 5 C31 5 37 11 37 31 C33 34 31 31 30 22 L18 22 C17 31 15 34 11 31 Z";
+  } else if (presetId === "preset-twin-tails") {
+    hairPath =
+      "M6 39 L10 17 L13 18 C15 9 19 5 24 5 C29 5 33 9 35 18 L38 17 L42 39 L36 39 L34 22 L14 22 L12 39 Z";
+  } else if (presetId === "preset-high-ponytail") {
+    hairPath =
+      "M13 24 C13 10 18 5 24 5 C30 5 34 9 35 17 C40 16 43 22 42 37 L36 35 C37 26 35 22 33 21 L16 22 Z";
+  } else if (presetId === "preset-slicked-back") {
+    hairPath = "M14 27 L13 14 C14 7 19 4 24 4 C29 4 34 7 35 14 L34 27 L31 19 L24 14 L17 19 Z";
+  }
+  return (
+    <svg
+      viewBox="0 0 48 44"
+      className="h-9 w-10 shrink-0 rounded bg-[#090d16] p-1 border border-slate-800/90"
+    >
+      <circle cx="24" cy="23" r="8" fill="#f1cbb5" />
+      <path d={hairPath} fill={fill} stroke="#e2e8f0" strokeOpacity="0.35" strokeWidth="1" />
+    </svg>
+  );
+}
+
 export interface HairLeftSidebarProps {
   hair: HairProjectState;
   leftTab: HairLeftTab;
@@ -141,6 +187,7 @@ export interface HairLeftSidebarProps {
   onClearEditableStrands: () => void;
   allPresets: HairShapePreset[];
   onApplyPreset: (preset: HairShapePreset) => void;
+  onApplyPartPreset?: (group: HairGroupId, part: HairPartPreset) => void;
   onSaveUserPreset: (name: string) => void;
   onRenameUserPreset: (id: string, name: string) => void;
   onDeleteUserPreset: (id: string) => void;
@@ -164,6 +211,7 @@ export function HairLeftSidebar({
   onClearEditableStrands,
   allPresets,
   onApplyPreset,
+  onApplyPartPreset,
   onSaveUserPreset,
   onRenameUserPreset,
   onDeleteUserPreset,
@@ -174,6 +222,7 @@ export function HairLeftSidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+  const [partGroupTab, setPartGroupTab] = useState<HairGroupId>("bangs");
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeGroup = hair.activeGroup;
@@ -230,12 +279,12 @@ export function HairLeftSidebar({
         onChange={handleImportJsonFile}
       />
 
-      {/* Hair Outliner Tabs: Groups & Locks vs Presets */}
+      {/* Hair Outliner Tabs: Styles Gallery (first) vs Sculpt & Locks */}
       <div className="grid grid-cols-2 border-b border-slate-800 bg-[#0e121b] p-1 gap-1 shrink-0">
         {(
           [
-            { id: "groups", label: "Groups & Locks", icon: Layers },
-            { id: "presets", label: "Hair Presets", icon: Sparkles },
+            { id: "presets", label: "Styles", icon: Sparkles },
+            { id: "groups", label: "Sculpt & Locks", icon: Layers },
           ] as const
         ).map(({ id, label, icon: Icon }) => (
           <button
@@ -464,12 +513,136 @@ export function HairLeftSidebar({
           </>
         )}
 
-        {/* ==================== HAIR PRESETS TAB ==================== */}
+        {/* ==================== STYLES GALLERY, MIX & MATCH, AND COLORS TAB ==================== */}
         {leftTab === "presets" && (
           <>
+            {/* 1. Hairstyle Gallery (8 Built-in + User Saved) */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                <span>Hairstyle Gallery ({allPresets.length})</span>
+                <span className="text-slate-500">1-Click Full Look</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {allPresets
+                  .filter((p) => p.isBuiltin)
+                  .map((preset) => {
+                    const isActive = hair.activePresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`hair-preset-${preset.id}`}
+                        title={preset.description}
+                        onClick={() => onApplyPreset(preset)}
+                        className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition-colors ${
+                          isActive
+                            ? "border-cyan-400 bg-cyan-500/18 text-white shadow-sm"
+                            : "border-slate-800 bg-[#0f131e] text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        <HairStyleGlyph presetId={preset.id} color={preset.calibration.baseColor} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-semibold leading-tight truncate">
+                            {preset.name}
+                          </div>
+                          <div className="text-[9px] text-slate-400">
+                            {isActive ? "Active" : "Apply"}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+              </div>
+            </section>
+
+            {/* 2. Mix & Match Modular Parts */}
             <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                Save Current Hairstyle
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                  Mix &amp; Match Parts
+                </span>
+                <span className="text-[9px] text-slate-500">Swap 1 section</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {HAIR_GROUPS.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    data-testid={`hair-part-tab-${g}`}
+                    onClick={() => setPartGroupTab(g)}
+                    className={`rounded py-1 text-[10px] font-semibold capitalize border transition-colors ${
+                      partGroupTab === g
+                        ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                        : "border-slate-800 bg-[#141926] text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {HAIR_PART_PRESETS[partGroupTab].map((part) => (
+                  <button
+                    key={part.id}
+                    type="button"
+                    data-testid={`hair-part-${part.id}`}
+                    title={part.description}
+                    onClick={() => onApplyPartPreset?.(partGroupTab, part)}
+                    className="rounded border border-slate-800 bg-[#141926] px-2 py-1 text-left hover:border-cyan-400/60 hover:bg-cyan-500/10 transition-colors"
+                  >
+                    <div className="text-[10px] font-semibold text-slate-200 truncate">
+                      {part.name}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* 3. Quick Anime Hair Colors (12 Swatches) */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                <span>Quick Anime Hair Colors</span>
+                <span className="text-slate-500">Keep shape</span>
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {ANIME_HAIR_COLOR_PRESETS.map((sw) => {
+                  const selected =
+                    hair.calibration.baseColor.toLowerCase() === sw.baseColor.toLowerCase();
+                  return (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      title={sw.name}
+                      data-testid={`hair-color-swatch-${sw.id}`}
+                      onClick={() =>
+                        onUpdateHair((prev) => ({
+                          ...prev,
+                          calibration: {
+                            ...prev.calibration,
+                            baseColor: sw.baseColor,
+                            shadowRootColor: sw.shadowRootColor,
+                            highlightColor: sw.highlightColor,
+                            tipColor: sw.tipColor,
+                            tipGradientStrength: sw.tipGradientStrength,
+                          },
+                        }))
+                      }
+                      className={`h-6 rounded-md border transition-transform hover:scale-105 ${
+                        selected ? "border-cyan-300 ring-1 ring-cyan-400" : "border-white/20"
+                      }`}
+                      style={{
+                        background: `linear-gradient(180deg, ${sw.shadowRootColor} 0%, ${sw.baseColor} 55%, ${sw.tipColor} 100%)`,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 4. Save / Import / User Presets */}
+            <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-2.5 space-y-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Save &amp; Share Custom Styles
               </div>
               <div className="flex items-center gap-1.5">
                 <input
@@ -489,141 +662,112 @@ export function HairLeftSidebar({
                   Save
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => jsonFileInputRef.current?.click()}
-                className="w-full inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-800"
-              >
-                <Upload className="h-3 w-3 text-cyan-400" />
-                Import Preset JSON
-              </button>
-              {importError && <div className="text-[10px] text-rose-400">{importError}</div>}
-            </section>
-
-            <section className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Hairstyle Presets ({allPresets.length})
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => jsonFileInputRef.current?.click()}
+                  className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-800"
+                >
+                  <Upload className="h-3 w-3 text-cyan-400" />
+                  Import JSON
+                </button>
+                {(() => {
+                  const activePreset =
+                    allPresets.find((p) => p.id === hair.activePresetId) ?? allPresets[0];
+                  return activePreset ? (
+                    <button
+                      type="button"
+                      onClick={() => onExportPresetJson(activePreset)}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/80 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-800"
+                    >
+                      <Download className="h-3 w-3 text-indigo-300" />
+                      Export Current
+                    </button>
+                  ) : null;
+                })()}
               </div>
-              {allPresets.map((preset) => {
-                const isActive = hair.activePresetId === preset.id;
-                const isRenaming = renamingId === preset.id;
-                return (
-                  <div
-                    key={preset.id}
-                    data-testid={`hair-preset-card-${preset.id}`}
-                    className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
-                      isActive
-                        ? "border-cyan-400/70 bg-cyan-500/12"
-                        : "border-slate-800 bg-[#0f131e] hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="h-3 w-3 rounded-full border border-white/25 shrink-0"
-                        style={{ backgroundColor: preset.calibration.baseColor }}
-                      />
-                      {isRenaming ? (
-                        <input
-                          type="text"
-                          value={renameDraft}
-                          autoFocus
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              onRenameUserPreset(preset.id, renameDraft);
-                              setRenamingId(null);
-                            }
-                          }}
-                          className="flex-1 min-w-0 rounded border border-cyan-500 bg-[#141926] px-1.5 py-0.5 text-xs text-white"
+              {importError && <div className="text-[10px] text-rose-400">{importError}</div>}
+
+              {allPresets
+                .filter((p) => !p.isBuiltin)
+                .map((preset) => {
+                  const isActive = hair.activePresetId === preset.id;
+                  const isRenaming = renamingId === preset.id;
+                  return (
+                    <div
+                      key={preset.id}
+                      data-testid={`hair-preset-card-${preset.id}`}
+                      className={`rounded-md border p-2 space-y-1 transition-colors ${
+                        isActive
+                          ? "border-cyan-400/70 bg-cyan-500/12"
+                          : "border-slate-800 bg-[#141926]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.calibration.baseColor }}
                         />
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onApplyPreset(preset)}
-                          className="flex-1 text-left text-xs font-semibold text-slate-100 truncate hover:text-cyan-300"
-                        >
-                          {preset.name}
-                        </button>
-                      )}
-
-                      {preset.isBuiltin ? (
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono text-slate-400">
-                          Built-in
-                        </span>
-                      ) : (
-                        <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-mono text-indigo-300">
-                          Saved
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-[10px] text-slate-400 leading-snug">{preset.description}</p>
-
-                    <div className="flex items-center gap-1 pt-0.5">
-                      <button
-                        type="button"
-                        data-testid={`apply-hair-preset-${preset.id}`}
-                        onClick={() => onApplyPreset(preset)}
-                        className={`flex-1 rounded py-1 text-[10px] font-semibold transition-colors ${
-                          isActive
-                            ? "bg-cyan-500 text-slate-950"
-                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
-                        }`}
-                      >
-                        {isActive ? "Active Style" : "Apply Preset"}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onExportPresetJson(preset)}
-                        title="Export preset JSON"
-                        className="rounded border border-slate-700 bg-slate-800/70 p-1 text-slate-300 hover:text-cyan-300"
-                      >
-                        <Download className="h-3 w-3" />
-                      </button>
-
-                      {!preset.isBuiltin && (
-                        <>
-                          {isRenaming ? (
-                            <button
-                              type="button"
-                              onClick={() => {
+                        {isRenaming ? (
+                          <input
+                            type="text"
+                            value={renameDraft}
+                            autoFocus
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
                                 onRenameUserPreset(preset.id, renameDraft);
                                 setRenamingId(null);
-                              }}
-                              title="Confirm rename"
-                              className="rounded border border-emerald-500/50 bg-emerald-500/20 p-1 text-emerald-300"
-                            >
-                              <Check className="h-3 w-3" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRenamingId(preset.id);
-                                setRenameDraft(preset.name);
-                              }}
-                              title="Rename preset"
-                              className="rounded border border-slate-700 bg-slate-800/70 p-1 text-slate-300 hover:text-white"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          )}
-
+                              }
+                            }}
+                            className="flex-1 min-w-0 rounded border border-cyan-500 bg-[#0f131e] px-1.5 py-0.5 text-xs text-white"
+                          />
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => onDeleteUserPreset(preset.id)}
-                            title="Delete saved preset"
-                            className="rounded border border-slate-700 bg-slate-800/70 p-1 text-slate-400 hover:text-rose-400"
+                            onClick={() => onApplyPreset(preset)}
+                            className="flex-1 text-left text-[11px] font-semibold text-slate-100 truncate hover:text-cyan-300"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            {preset.name}
                           </button>
-                        </>
-                      )}
+                        )}
+                        {isRenaming ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onRenameUserPreset(preset.id, renameDraft);
+                              setRenamingId(null);
+                            }}
+                            title="Confirm rename"
+                            className="rounded border border-emerald-500/50 bg-emerald-500/20 p-1 text-emerald-300"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingId(preset.id);
+                              setRenameDraft(preset.name);
+                            }}
+                            title="Rename preset"
+                            className="rounded border border-slate-700 bg-slate-800/70 p-1 text-slate-300 hover:text-white"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteUserPreset(preset.id)}
+                          title="Delete saved preset"
+                          className="rounded border border-slate-700 bg-slate-800/70 p-1 text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </section>
           </>
         )}
@@ -684,6 +828,9 @@ export function HairRightSidebar({
   onResetPhysics,
 }: HairRightSidebarProps) {
   const [colorTab, setColorTab] = useState<"hsl" | "rgb">("hsl");
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
+  const isAdvancedOpen =
+    advancedOpen || interactionMode === "guide-sculpt" || interactionMode === "draw-brush";
 
   const baseThumbRef = useRef<HTMLCanvasElement | null>(null);
   const hlThumbRef = useRef<HTMLCanvasElement | null>(null);
@@ -833,7 +980,7 @@ export function HairRightSidebar({
         {/* ==================== TAB 1: SHAPE, STRAND, BRUSH & GUIDE SLIDERS ==================== */}
         {rightTab === "shape" && (
           <>
-            {/* Always-visible Active Group Badge & Global Volume / Length Scale */}
+            {/* Always-visible Quick Hair Shaping Card */}
             <section className="rounded-lg border border-slate-800 bg-[#0e1320] p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
@@ -841,7 +988,7 @@ export function HairRightSidebar({
                     className="h-2 w-2 rounded-full shrink-0"
                     style={{ backgroundColor: HAIR_GROUP_COLORS[activeGroup] }}
                   />
-                  Editing Group: {HAIR_GROUP_LABELS[activeGroup]}
+                  Quick Shaping: {HAIR_GROUP_LABELS[activeGroup]}
                 </span>
                 <button
                   type="button"
@@ -870,7 +1017,35 @@ export function HairRightSidebar({
                   accentClass="accent-cyan-400"
                   onChange={(v) => updateCage({ length: v })}
                 />
+                <HairSlider
+                  label="Lock Fullness"
+                  value={procParams.width}
+                  min={0.05}
+                  max={0.36}
+                  step={0.005}
+                  accentClass="accent-indigo-400"
+                  onChange={(v) => updateProc(activeGroup, { width: v })}
+                />
+                <HairSlider
+                  label="Wave / Curl"
+                  value={procParams.curlAmplitude}
+                  min={0}
+                  max={0.16}
+                  step={0.005}
+                  accentClass="accent-indigo-400"
+                  onChange={(v) => updateProc(activeGroup, { curlAmplitude: v })}
+                />
               </div>
+              <HairSlider
+                label="Tip Sharpness"
+                value={procParams.taper}
+                min={0.2}
+                max={1.0}
+                step={0.02}
+                displayValue={`${Math.round(procParams.taper * 100)}%`}
+                accentClass="accent-indigo-400"
+                onChange={(v) => updateProc(activeGroup, { taper: v })}
+              />
             </section>
 
             {/* Context Card A: Selected Editable Strand Inspector */}
@@ -1022,310 +1197,332 @@ export function HairRightSidebar({
               </section>
             )}
 
-            {/* Context Card B: Freehand 3D Brush + 360 Guide Cage */}
-            {(interactionMode === "draw-brush" || interactionMode === "guide-sculpt") && (
-              <section className="rounded-lg border border-indigo-500/40 bg-[#0f131e] p-3 space-y-2.5">
-                {interactionMode === "draw-brush" && (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-                        Freehand 3D Hair Brush
-                      </span>
-                      <label className="inline-flex items-center gap-1 text-[10px] text-slate-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={drawBrush.mirrorX}
-                          onChange={(e) => onChangeDrawBrush({ mirrorX: e.target.checked })}
-                          className="h-3 w-3 accent-cyan-400"
+            {/* Collapsible Advanced Guide, Brush & 360° Cage */}
+            <button
+              type="button"
+              data-testid="toggle-advanced-hair-guide"
+              onClick={() => setAdvancedOpen((o) => !o)}
+              className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-[#141926] px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-300 hover:text-white"
+            >
+              <span>Advanced Guide &amp; 360° Cage</span>
+              {isAdvancedOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-cyan-400" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {isAdvancedOpen && (
+              <>
+                {/* Context Card B: Freehand 3D Brush + 360 Guide Cage */}
+                {(interactionMode === "draw-brush" || interactionMode === "guide-sculpt") && (
+                  <section className="rounded-lg border border-indigo-500/40 bg-[#0f131e] p-3 space-y-2.5">
+                    {interactionMode === "draw-brush" && (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
+                            Freehand 3D Hair Brush
+                          </span>
+                          <label className="inline-flex items-center gap-1 text-[10px] text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={drawBrush.mirrorX}
+                              onChange={(e) => onChangeDrawBrush({ mirrorX: e.target.checked })}
+                              className="h-3 w-3 accent-cyan-400"
+                            />
+                            Mirror X
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {CROSS_SECTION_LABELS.map((cs) => (
+                            <button
+                              key={cs.id}
+                              type="button"
+                              onClick={() => onChangeDrawBrush({ crossSection: cs.id })}
+                              className={`rounded py-1 text-[10px] font-semibold border ${
+                                drawBrush.crossSection === cs.id
+                                  ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                                  : "border-slate-800 bg-[#141926] text-slate-400"
+                              }`}
+                            >
+                              {cs.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <HairSlider
+                            label="Brush Width"
+                            value={drawBrush.width}
+                            min={0.05}
+                            max={0.36}
+                            step={0.005}
+                            onChange={(v) => onChangeDrawBrush({ width: v })}
+                          />
+                          <HairSlider
+                            label="Depth"
+                            value={drawBrush.thickness}
+                            min={0.02}
+                            max={0.18}
+                            step={0.005}
+                            onChange={(v) => onChangeDrawBrush({ thickness: v })}
+                          />
+                        </div>
+                        <HairSlider
+                          label="Tip Taper"
+                          value={drawBrush.taper}
+                          min={0.2}
+                          max={1}
+                          step={0.02}
+                          displayValue={`${Math.round(drawBrush.taper * 100)}%`}
+                          onChange={(v) => onChangeDrawBrush({ taper: v })}
                         />
-                        Mirror X
-                      </label>
-                    </div>
-                    <div className="grid grid-cols-4 gap-1">
-                      {CROSS_SECTION_LABELS.map((cs) => (
+                      </>
+                    )}
+
+                    <div className="pt-1 border-t border-slate-800/80 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                          360° VRoid Guide Cage
+                        </span>
                         <button
-                          key={cs.id}
                           type="button"
-                          onClick={() => onChangeDrawBrush({ crossSection: cs.id })}
-                          className={`rounded py-1 text-[10px] font-semibold border ${
-                            drawBrush.crossSection === cs.id
-                              ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
-                              : "border-slate-800 bg-[#141926] text-slate-400"
-                          }`}
+                          onClick={onResetSculptingCage}
+                          className="text-[10px] text-slate-400 hover:text-cyan-300"
                         >
-                          {cs.label}
+                          Reset Cage
                         </button>
-                      ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <HairSlider
+                          label="Cage Offset"
+                          value={hair.sculptingCage.radialOffset}
+                          min={0.04}
+                          max={0.42}
+                          step={0.01}
+                          accentClass="accent-indigo-400"
+                          onChange={(v) => updateCage({ radialOffset: v })}
+                        />
+                        <HairSlider
+                          label="Crown Height"
+                          value={hair.sculptingCage.heightOffset}
+                          min={-0.3}
+                          max={0.3}
+                          step={0.01}
+                          accentClass="accent-indigo-400"
+                          onChange={(v) => updateCage({ heightOffset: v })}
+                        />
+                        <HairSlider
+                          label="Drape Length"
+                          value={hair.sculptingCage.length}
+                          min={0.4}
+                          max={2.0}
+                          step={0.02}
+                          accentClass="accent-indigo-400"
+                          onChange={(v) => updateCage({ length: v })}
+                        />
+                        <HairSlider
+                          label="Hem Flare"
+                          value={hair.sculptingCage.flare}
+                          min={-0.25}
+                          max={0.45}
+                          step={0.01}
+                          accentClass="accent-indigo-400"
+                          onChange={(v) => updateCage({ flare: v })}
+                        />
+                      </div>
+                      <HairSlider
+                        label="Hem Inward Curve"
+                        value={hair.sculptingCage.curveInward}
+                        min={-0.3}
+                        max={0.5}
+                        step={0.01}
+                        accentClass="accent-indigo-400"
+                        onChange={(v) => updateCage({ curveInward: v })}
+                      />
+                      {hair.sculptingCage.length === DEFAULT_SCULPTING_CAGE.length &&
+                        interactionMode === "guide-sculpt" && (
+                          <p className="text-[10px] text-slate-400">
+                            Drag any glowing cyan/amber sphere on the 3D cage or guide spline
+                            directly!
+                          </p>
+                        )}
+                    </div>
+                  </section>
+                )}
+
+                {/* Context Card C: Active Procedural Group Guide & Parameters */}
+                {activeGuide && (
+                  <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: HAIR_GROUP_COLORS[activeGroup] }}
+                        />
+                        {HAIR_GROUP_LABELS[activeGroup]} Guide
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateGuide(activeGuide.id, { mirrorX: !activeGuide.mirrorX })
+                        }
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          activeGuide.mirrorX
+                            ? "bg-indigo-500/25 text-indigo-200"
+                            : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        <FlipHorizontal2 className="h-3 w-3" />
+                        {activeGuide.mirrorX ? "Mirror X" : "1-Side"}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <HairSlider
+                        label="Guide Height"
+                        value={activeGuide.height}
+                        min={-0.35}
+                        max={0.35}
+                        step={0.01}
+                        displayValue={`${activeGuide.height >= 0 ? "+" : ""}${activeGuide.height.toFixed(2)}`}
+                        onChange={(v) => updateGuide(activeGuide.id, { height: v })}
+                      />
+                      <HairSlider
+                        label="Radial Offset"
+                        value={activeGuide.radialOffset}
+                        min={0.02}
+                        max={0.42}
+                        step={0.01}
+                        onChange={(v) => updateGuide(activeGuide.id, { radialOffset: v })}
+                      />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <HairSlider
-                        label="Brush Width"
-                        value={drawBrush.width}
-                        min={0.05}
-                        max={0.36}
-                        step={0.005}
-                        onChange={(v) => onChangeDrawBrush({ width: v })}
+                        label="Fit-to-Head"
+                        value={activeGuide.fitToHead}
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        displayValue={`${Math.round(activeGuide.fitToHead * 100)}%`}
+                        onChange={(v) => updateGuide(activeGuide.id, { fitToHead: v })}
                       />
                       <HairSlider
-                        label="Depth"
-                        value={drawBrush.thickness}
-                        min={0.02}
-                        max={0.18}
-                        step={0.005}
-                        onChange={(v) => onChangeDrawBrush({ thickness: v })}
+                        label="Hair Length"
+                        value={activeGuide.length}
+                        min={0.4}
+                        max={2.4}
+                        step={0.02}
+                        displayValue={`${Math.round(activeGuide.length * 100)}%`}
+                        testId="guide-length-slider"
+                        onChange={(v) => updateGuide(activeGuide.id, { length: v })}
                       />
                     </div>
-                    <HairSlider
-                      label="Tip Taper"
-                      value={drawBrush.taper}
-                      min={0.2}
-                      max={1}
-                      step={0.02}
-                      displayValue={`${Math.round(drawBrush.taper * 100)}%`}
-                      onChange={(v) => onChangeDrawBrush({ taper: v })}
-                    />
-                  </>
-                )}
 
-                <div className="pt-1 border-t border-slate-800/80 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
-                      360° VRoid Guide Cage
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onResetSculptingCage}
-                      className="text-[10px] text-slate-400 hover:text-cyan-300"
-                    >
-                      Reset Cage
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <HairSlider
-                      label="Cage Offset"
-                      value={hair.sculptingCage.radialOffset}
-                      min={0.04}
-                      max={0.42}
-                      step={0.01}
-                      accentClass="accent-indigo-400"
-                      onChange={(v) => updateCage({ radialOffset: v })}
-                    />
-                    <HairSlider
-                      label="Crown Height"
-                      value={hair.sculptingCage.heightOffset}
-                      min={-0.3}
-                      max={0.3}
-                      step={0.01}
-                      accentClass="accent-indigo-400"
-                      onChange={(v) => updateCage({ heightOffset: v })}
-                    />
-                    <HairSlider
-                      label="Drape Length"
-                      value={hair.sculptingCage.length}
-                      min={0.4}
-                      max={2.0}
-                      step={0.02}
-                      accentClass="accent-indigo-400"
-                      onChange={(v) => updateCage({ length: v })}
-                    />
-                    <HairSlider
-                      label="Hem Flare"
-                      value={hair.sculptingCage.flare}
-                      min={-0.25}
-                      max={0.45}
-                      step={0.01}
-                      accentClass="accent-indigo-400"
-                      onChange={(v) => updateCage({ flare: v })}
-                    />
-                  </div>
-                  <HairSlider
-                    label="Hem Inward Curve"
-                    value={hair.sculptingCage.curveInward}
-                    min={-0.3}
-                    max={0.5}
-                    step={0.01}
-                    accentClass="accent-indigo-400"
-                    onChange={(v) => updateCage({ curveInward: v })}
-                  />
-                  {hair.sculptingCage.length === DEFAULT_SCULPTING_CAGE.length &&
-                    interactionMode === "guide-sculpt" && (
-                      <p className="text-[10px] text-slate-400">
-                        Drag any glowing cyan/amber sphere on the 3D cage or guide spline directly!
-                      </p>
-                    )}
-                </div>
-              </section>
-            )}
+                    {/* Procedural Generator Sub-Sliders */}
+                    <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                      <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        <span>Procedural Strands</span>
+                        <span className="font-mono">{procParams.strandCount} locks</span>
+                      </div>
 
-            {/* Context Card C: Active Procedural Group Guide & Parameters */}
-            {activeGuide && (
-              <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: HAIR_GROUP_COLORS[activeGroup] }}
-                    />
-                    {HAIR_GROUP_LABELS[activeGroup]} Guide
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => updateGuide(activeGuide.id, { mirrorX: !activeGuide.mirrorX })}
-                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      activeGuide.mirrorX
-                        ? "bg-indigo-500/25 text-indigo-200"
-                        : "bg-slate-800 text-slate-400"
-                    }`}
-                  >
-                    <FlipHorizontal2 className="h-3 w-3" />
-                    {activeGuide.mirrorX ? "Mirror X" : "1-Side"}
-                  </button>
-                </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {CROSS_SECTION_LABELS.map((cs) => (
+                          <button
+                            key={cs.id}
+                            type="button"
+                            onClick={() => updateProc(activeGroup, { crossSection: cs.id })}
+                            className={`rounded py-1 text-[10px] font-semibold border transition-colors ${
+                              procParams.crossSection === cs.id
+                                ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                                : "border-slate-800 bg-[#141926] text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {cs.label}
+                          </button>
+                        ))}
+                      </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <HairSlider
-                    label="Guide Height"
-                    value={activeGuide.height}
-                    min={-0.35}
-                    max={0.35}
-                    step={0.01}
-                    displayValue={`${activeGuide.height >= 0 ? "+" : ""}${activeGuide.height.toFixed(2)}`}
-                    onChange={(v) => updateGuide(activeGuide.id, { height: v })}
-                  />
-                  <HairSlider
-                    label="Radial Offset"
-                    value={activeGuide.radialOffset}
-                    min={0.02}
-                    max={0.42}
-                    step={0.01}
-                    onChange={(v) => updateGuide(activeGuide.id, { radialOffset: v })}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <HairSlider
-                    label="Fit-to-Head"
-                    value={activeGuide.fitToHead}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    displayValue={`${Math.round(activeGuide.fitToHead * 100)}%`}
-                    onChange={(v) => updateGuide(activeGuide.id, { fitToHead: v })}
-                  />
-                  <HairSlider
-                    label="Hair Length"
-                    value={activeGuide.length}
-                    min={0.4}
-                    max={2.4}
-                    step={0.02}
-                    displayValue={`${Math.round(activeGuide.length * 100)}%`}
-                    testId="guide-length-slider"
-                    onChange={(v) => updateGuide(activeGuide.id, { length: v })}
-                  />
-                </div>
+                      <HairSlider
+                        label="Strand Count"
+                        value={procParams.strandCount}
+                        min={0}
+                        max={26}
+                        step={1}
+                        displayValue={`${procParams.strandCount}`}
+                        testId="proc-strand-count"
+                        onChange={(v) => updateProc(activeGroup, { strandCount: Math.round(v) })}
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <HairSlider
+                          label="Width"
+                          value={procParams.width}
+                          min={0.05}
+                          max={0.36}
+                          step={0.005}
+                          onChange={(v) => updateProc(activeGroup, { width: v })}
+                        />
+                        <HairSlider
+                          label="Thickness"
+                          value={procParams.thickness}
+                          min={0.02}
+                          max={0.18}
+                          step={0.005}
+                          onChange={(v) => updateProc(activeGroup, { thickness: v })}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <HairSlider
+                          label="Tip Taper"
+                          value={procParams.taper}
+                          min={0.2}
+                          max={1.0}
+                          step={0.02}
+                          displayValue={`${Math.round(procParams.taper * 100)}%`}
+                          onChange={(v) => updateProc(activeGroup, { taper: v })}
+                        />
+                        <HairSlider
+                          label="Axial Twist"
+                          value={procParams.twistDeg}
+                          min={-120}
+                          max={120}
+                          step={2}
+                          displayValue={`${Math.round(procParams.twistDeg)}°`}
+                          onChange={(v) => updateProc(activeGroup, { twistDeg: v })}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <HairSlider
+                          label="Wave / Curl"
+                          value={procParams.curlAmplitude}
+                          min={0}
+                          max={0.16}
+                          step={0.005}
+                          onChange={(v) => updateProc(activeGroup, { curlAmplitude: v })}
+                        />
+                        <HairSlider
+                          label="Clumping"
+                          value={procParams.clumping}
+                          min={0}
+                          max={0.95}
+                          step={0.02}
+                          onChange={(v) => updateProc(activeGroup, { clumping: v })}
+                        />
+                      </div>
 
-                {/* Procedural Generator Sub-Sliders */}
-                <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
-                  <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    <span>Procedural Strands</span>
-                    <span className="font-mono">{procParams.strandCount} locks</span>
-                  </div>
-
-                  <div className="grid grid-cols-4 gap-1">
-                    {CROSS_SECTION_LABELS.map((cs) => (
                       <button
-                        key={cs.id}
                         type="button"
-                        onClick={() => updateProc(activeGroup, { crossSection: cs.id })}
-                        className={`rounded py-1 text-[10px] font-semibold border transition-colors ${
-                          procParams.crossSection === cs.id
-                            ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
-                            : "border-slate-800 bg-[#141926] text-slate-400 hover:text-slate-200"
-                        }`}
+                        data-testid="convert-proc-strands-btn"
+                        disabled={procParams.strandCount <= 0}
+                        onClick={() => onConvertProceduralToEditable(activeGroup)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded border border-indigo-400/50 bg-indigo-500/20 py-1.5 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-35 transition-colors"
                       >
-                        {cs.label}
+                        <Wand2 className="h-3.5 w-3.5" />
+                        Convert All {HAIR_GROUP_LABELS[activeGroup]} to Editable
                       </button>
-                    ))}
-                  </div>
-
-                  <HairSlider
-                    label="Strand Count"
-                    value={procParams.strandCount}
-                    min={0}
-                    max={26}
-                    step={1}
-                    displayValue={`${procParams.strandCount}`}
-                    testId="proc-strand-count"
-                    onChange={(v) => updateProc(activeGroup, { strandCount: Math.round(v) })}
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <HairSlider
-                      label="Width"
-                      value={procParams.width}
-                      min={0.05}
-                      max={0.36}
-                      step={0.005}
-                      onChange={(v) => updateProc(activeGroup, { width: v })}
-                    />
-                    <HairSlider
-                      label="Thickness"
-                      value={procParams.thickness}
-                      min={0.02}
-                      max={0.18}
-                      step={0.005}
-                      onChange={(v) => updateProc(activeGroup, { thickness: v })}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <HairSlider
-                      label="Tip Taper"
-                      value={procParams.taper}
-                      min={0.2}
-                      max={1.0}
-                      step={0.02}
-                      displayValue={`${Math.round(procParams.taper * 100)}%`}
-                      onChange={(v) => updateProc(activeGroup, { taper: v })}
-                    />
-                    <HairSlider
-                      label="Axial Twist"
-                      value={procParams.twistDeg}
-                      min={-120}
-                      max={120}
-                      step={2}
-                      displayValue={`${Math.round(procParams.twistDeg)}°`}
-                      onChange={(v) => updateProc(activeGroup, { twistDeg: v })}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <HairSlider
-                      label="Wave / Curl"
-                      value={procParams.curlAmplitude}
-                      min={0}
-                      max={0.16}
-                      step={0.005}
-                      onChange={(v) => updateProc(activeGroup, { curlAmplitude: v })}
-                    />
-                    <HairSlider
-                      label="Clumping"
-                      value={procParams.clumping}
-                      min={0}
-                      max={0.95}
-                      step={0.02}
-                      onChange={(v) => updateProc(activeGroup, { clumping: v })}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid="convert-proc-strands-btn"
-                    disabled={procParams.strandCount <= 0}
-                    onClick={() => onConvertProceduralToEditable(activeGroup)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 rounded border border-indigo-400/50 bg-indigo-500/20 py-1.5 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-35 transition-colors"
-                  >
-                    <Wand2 className="h-3.5 w-3.5" />
-                    Convert All {HAIR_GROUP_LABELS[activeGroup]} to Editable
-                  </button>
-                </div>
-              </section>
+                    </div>
+                  </section>
+                )}
+              </>
             )}
           </>
         )}
@@ -1336,7 +1533,35 @@ export function HairRightSidebar({
             <section className="rounded-lg border border-slate-800 bg-[#0f131e] p-3 space-y-2.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
                 <Palette className="h-3.5 w-3.5" />
-                Base Hair Color & Texture
+                Anime Color Palette &amp; Texture
+              </div>
+
+              <div className="grid grid-cols-6 gap-1.5">
+                {ANIME_HAIR_COLOR_PRESETS.map((sw) => {
+                  const selected = cal.baseColor.toLowerCase() === sw.baseColor.toLowerCase();
+                  return (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      title={sw.name}
+                      onClick={() =>
+                        updateCal({
+                          baseColor: sw.baseColor,
+                          shadowRootColor: sw.shadowRootColor,
+                          highlightColor: sw.highlightColor,
+                          tipColor: sw.tipColor,
+                          tipGradientStrength: sw.tipGradientStrength,
+                        })
+                      }
+                      className={`h-6 rounded-md border transition-transform hover:scale-105 ${
+                        selected ? "border-cyan-300 ring-1 ring-cyan-400" : "border-white/20"
+                      }`}
+                      style={{
+                        background: `linear-gradient(180deg, ${sw.shadowRootColor} 0%, ${sw.baseColor} 55%, ${sw.tipColor} 100%)`,
+                      }}
+                    />
+                  );
+                })}
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -1568,6 +1793,28 @@ export function HairRightSidebar({
                 step={0.02}
                 displayValue={`${Math.round(cal.rootShadowStrength * 100)}%`}
                 onChange={(v) => updateCal({ rootShadowStrength: v })}
+              />
+
+              <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
+                <label className="flex-1 flex items-center justify-between rounded border border-slate-800 bg-[#151b2a] px-2 py-1 text-[11px]">
+                  <span className="text-slate-300">Tip Ombre Color</span>
+                  <input
+                    type="color"
+                    value={cal.tipColor ?? DEFAULT_HAIR_CALIBRATION.tipColor ?? "#3b5280"}
+                    onChange={(e) => updateCal({ tipColor: e.target.value })}
+                    className="h-5 w-7 cursor-pointer rounded bg-transparent border-0"
+                  />
+                </label>
+              </div>
+              <HairSlider
+                label="Tip Ombre Blend"
+                value={cal.tipGradientStrength ?? 0.25}
+                min={0}
+                max={1}
+                step={0.02}
+                displayValue={`${Math.round((cal.tipGradientStrength ?? 0.25) * 100)}%`}
+                testId="hair-tip-ombre-blend"
+                onChange={(v) => updateCal({ tipGradientStrength: v })}
               />
             </section>
 

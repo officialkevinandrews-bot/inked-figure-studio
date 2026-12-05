@@ -877,8 +877,8 @@ export function createFittedScalpCapGeometry(
       // Front forehead stops high (~58 deg), sides dip past temples (~86 deg) with slight ear arch, back descends to upper nape (~124 deg)
       const backWeight = Math.max(0, -cosA); // 0 front .. 1 back
       const frontWeight = Math.max(0, cosA); // 1 front .. 0 back
-      const earArch = Math.exp(-Math.pow((Math.abs(sinA) - 0.94) / 0.22, 2)) * 0.22;
-      const maxPolar = Math.PI * (0.39 + 0.16 * (1 - frontWeight) + 0.34 * backWeight - earArch);
+      const earArch = Math.exp(-Math.pow((Math.abs(sinA) - 0.94) / 0.22, 2)) * 0.2;
+      const maxPolar = Math.PI * (0.43 + 0.14 * (1 - frontWeight) + 0.32 * backWeight - earArch);
 
       const polar = v * maxPolar;
       const sinP = Math.sin(polar);

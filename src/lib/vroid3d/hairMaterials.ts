@@ -9,6 +9,8 @@ export interface HairColorCalibration {
   baseColor: string;
   highlightColor: string;
   shadowRootColor: string;
+  tipColor?: string;
+  tipGradientStrength?: number;
   rootShadowStrength: number;
   baseBrightness: number;
   baseContrast: number;
@@ -28,6 +30,8 @@ export const DEFAULT_HAIR_CALIBRATION: HairColorCalibration = {
   baseColor: "#232b40",
   highlightColor: "#a5c8ff",
   shadowRootColor: "#101420",
+  tipColor: "#3b5280",
+  tipGradientStrength: 0.28,
   rootShadowStrength: 0.65,
   baseBrightness: 0,
   baseContrast: 0.06,
@@ -38,6 +42,127 @@ export const DEFAULT_HAIR_CALIBRATION: HairColorCalibration = {
   baseTexturePreset: "anime-silky",
   highlightPreset: "angel-ring",
 };
+
+export interface AnimeHairColorSwatch {
+  id: string;
+  name: string;
+  baseColor: string;
+  shadowRootColor: string;
+  highlightColor: string;
+  tipColor: string;
+  tipGradientStrength: number;
+}
+
+export const ANIME_HAIR_COLOR_PRESETS: AnimeHairColorSwatch[] = [
+  {
+    id: "midnight-navy",
+    name: "Midnight Navy",
+    baseColor: "#232b40",
+    shadowRootColor: "#101420",
+    highlightColor: "#a5c8ff",
+    tipColor: "#3b5280",
+    tipGradientStrength: 0.28,
+  },
+  {
+    id: "jet-black",
+    name: "Jet Black",
+    baseColor: "#1b1e26",
+    shadowRootColor: "#0c0e14",
+    highlightColor: "#93a3c7",
+    tipColor: "#2c3448",
+    tipGradientStrength: 0.24,
+  },
+  {
+    id: "silver-white",
+    name: "Silver White",
+    baseColor: "#d6deeb",
+    shadowRootColor: "#78859e",
+    highlightColor: "#ffffff",
+    tipColor: "#eef4ff",
+    tipGradientStrength: 0.35,
+  },
+  {
+    id: "warm-chestnut",
+    name: "Warm Chestnut",
+    baseColor: "#6e422b",
+    shadowRootColor: "#381e12",
+    highlightColor: "#f7c797",
+    tipColor: "#9c6240",
+    tipGradientStrength: 0.3,
+  },
+  {
+    id: "sakura-pink",
+    name: "Sakura Pink",
+    baseColor: "#e885a4",
+    shadowRootColor: "#9e4262",
+    highlightColor: "#ffe4ef",
+    tipColor: "#fbb6ce",
+    tipGradientStrength: 0.34,
+  },
+  {
+    id: "crimson-red",
+    name: "Crimson Red",
+    baseColor: "#9b2234",
+    shadowRootColor: "#4f0c18",
+    highlightColor: "#fda4af",
+    tipColor: "#d94356",
+    tipGradientStrength: 0.32,
+  },
+  {
+    id: "golden-blonde",
+    name: "Golden Blonde",
+    baseColor: "#dcb059",
+    shadowRootColor: "#8c6122",
+    highlightColor: "#fef9c3",
+    tipColor: "#f6d784",
+    tipGradientStrength: 0.3,
+  },
+  {
+    id: "emerald-teal",
+    name: "Emerald Teal",
+    baseColor: "#1d7868",
+    shadowRootColor: "#0b3b34",
+    highlightColor: "#99f6e4",
+    tipColor: "#34d399",
+    tipGradientStrength: 0.35,
+  },
+  {
+    id: "lavender-mist",
+    name: "Lavender Mist",
+    baseColor: "#8c72b8",
+    shadowRootColor: "#46316e",
+    highlightColor: "#ede9fe",
+    tipColor: "#c4b5fd",
+    tipGradientStrength: 0.36,
+  },
+  {
+    id: "ash-grey",
+    name: "Ash Grey",
+    baseColor: "#737b8c",
+    shadowRootColor: "#3d424f",
+    highlightColor: "#e2e8f0",
+    tipColor: "#9ca3b5",
+    tipGradientStrength: 0.25,
+  },
+  {
+    id: "sunset-copper",
+    name: "Sunset Copper",
+    baseColor: "#c95f34",
+    shadowRootColor: "#6e2912",
+    highlightColor: "#fed7aa",
+    tipColor: "#f59e0b",
+    tipGradientStrength: 0.42,
+  },
+  {
+    id: "cyber-cyan-ombre",
+    name: "Cyber Cyan Ombre",
+    baseColor: "#25294a",
+    shadowRootColor: "#111328",
+    highlightColor: "#67e8f9",
+    tipColor: "#22d3ee",
+    tipGradientStrength: 0.72,
+  },
+];
 
 export const HAIR_BASE_TEXTURE_LABELS: Record<HairBaseTexturePreset, string> = {
   "anime-silky": "Silky Anime",
@@ -246,7 +371,16 @@ export class HairMaterialController {
 
     const baseCol = new THREE.Color(baseAdj);
     const rootCol = new THREE.Color(rootAdj);
-    const tipCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.14);
+    const rawTip = adjustBrightnessContrast(
+      cal.tipColor || cal.baseColor,
+      cal.baseBrightness,
+      cal.baseContrast * 0.6,
+    );
+    const tipStrength = Math.max(0, Math.min(1, cal.tipGradientStrength ?? 0.25));
+    const tipCol = baseCol
+      .clone()
+      .lerp(new THREE.Color(rawTip), tipStrength)
+      .lerp(new THREE.Color(0xffffff), 0.08);
     const rootMix = baseCol.clone().lerp(rootCol, cal.rootShadowStrength);
 
     ctx.clearRect(0, 0, W, H);
@@ -256,12 +390,13 @@ export class HairMaterialController {
       const img = this.getOrLoadImage(cal.customBaseImageDataUrl);
       if (img) {
         ctx.drawImage(img, 0, 0, W, H);
-        // Apply color tint + root shadow cleanly over uploaded strand map
+        // Apply color tint + root shadow + tip ombre cleanly over uploaded strand map
         ctx.save();
         ctx.globalCompositeOperation = "multiply";
         const grad = ctx.createLinearGradient(0, 0, 0, H);
         grad.addColorStop(0, `#${rootMix.getHexString()}`);
         grad.addColorStop(0.28, `#${baseCol.getHexString()}`);
+        grad.addColorStop(0.66, `#${baseCol.getHexString()}`);
         grad.addColorStop(1, `#${tipCol.getHexString()}`);
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, W, H);
@@ -274,18 +409,18 @@ export class HairMaterialController {
       const grad = ctx.createLinearGradient(0, 0, 0, H);
       grad.addColorStop(0, `#${rootMix.getHexString()}`);
       grad.addColorStop(0.24, `#${baseCol.getHexString()}`);
-      grad.addColorStop(0.86, `#${baseCol.getHexString()}`);
+      grad.addColorStop(0.66, `#${baseCol.getHexString()}`);
       grad.addColorStop(1, `#${tipCol.getHexString()}`);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
 
-      // Edge-darkening vignette across U so adjacent hair locks read with crisp silhouette separation!
+      // Edge-darkening vignette & crisp center gloss ridge across U for clear lock separation!
       const sideDark = ctx.createLinearGradient(0, 0, W, 0);
-      sideDark.addColorStop(0, "rgba(6, 8, 16, 0.36)");
-      sideDark.addColorStop(0.16, "rgba(6, 8, 16, 0.04)");
-      sideDark.addColorStop(0.5, "rgba(255, 255, 255, 0.08)");
-      sideDark.addColorStop(0.84, "rgba(6, 8, 16, 0.04)");
-      sideDark.addColorStop(1, "rgba(6, 8, 16, 0.36)");
+      sideDark.addColorStop(0, "rgba(6, 8, 16, 0.34)");
+      sideDark.addColorStop(0.15, "rgba(6, 8, 16, 0.05)");
+      sideDark.addColorStop(0.5, "rgba(255, 255, 255, 0.11)");
+      sideDark.addColorStop(0.85, "rgba(6, 8, 16, 0.05)");
+      sideDark.addColorStop(1, "rgba(6, 8, 16, 0.34)");
       ctx.fillStyle = sideDark;
       ctx.fillRect(0, 0, W, H);
 
@@ -473,10 +608,10 @@ export class HairMaterialController {
     this.strandMaterial.depthWrite = op >= 0.995;
     this.strandMaterial.needsUpdate = true;
 
-    // Match scalp cap seamlessly to root/shadow tone blended with base hair color
+    // Match scalp cap seamlessly to base hair color blended gently toward root shadow
     const capCol = new THREE.Color(cal.baseColor || "#242c42").lerp(
       new THREE.Color(cal.shadowRootColor || "#111522"),
-      0.55 + cal.rootShadowStrength * 0.35,
+      0.38 + cal.rootShadowStrength * 0.25,
     );
     this.scalpCapMaterial.color.copy(capCol);
     this.scalpCapMaterial.needsUpdate = true;
